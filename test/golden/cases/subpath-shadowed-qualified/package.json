@@ -1,0 +1,12 @@
+{
+  "name": "subpath-shadowed-qualified",
+  "version": "1.0.0",
+  "//": "#248: the root re-points `Button`/`format` at new implementations and keeps the old ones reachable only via subpaths (blend's `./deprecated/<component>` pattern). --subpaths must bind the shadowed exports under a subpath-qualified name, not drop them.",
+  "exports": {
+    ".": { "types": "./index.d.ts" },
+    "./deprecated/button": { "types": "./deprecated/button.d.ts" },
+    "./deprecated/button-group": { "types": "./deprecated/button-group.d.ts" },
+    "./lite": { "types": "./lite.d.ts" },
+    "./legacy/card": { "types": "./legacy/card.d.ts" }
+  }
+}

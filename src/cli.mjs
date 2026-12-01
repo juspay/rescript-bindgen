@@ -346,7 +346,9 @@ Options:
   --no-install  do not auto-install a missing --pkg
   --subpaths    also bind every exports-map subpath (e.g. @mui/material/styles,
                 @radix-ui/react-*), each stamped @module("pkg/sub"); shared types
-                are emitted once. Off by default (#147)
+                are emitted once. A subpath export shadowed by a DIFFERENT same-name
+                export binds under a subpath-qualified name (./deprecated/button's
+                Button -> DeprecatedButton, = "Button"). Off by default (#147, #248)
   --variant-props  a component whose props are a discriminated union with a clean
                 string discriminant (mode: "single" | "multi") binds a @tag variant
                 that keeps per-branch requiredness, instead of one all-optional
@@ -496,6 +498,9 @@ async function main() {
         globalEntries = res.globalEntries || []
         skipped = res.skipped
         shared = res.shared
+        // #248: a subpath export shadowed by a different same-name export now binds under a
+        // subpath-qualified name instead of being dropped — say which, so the new names are visible.
+        if (res.qualified && res.qualified.length) console.error(`[bindgen] note: bound ${res.qualified.length} shadowed subpath export(s) under a subpath-qualified name (the bare name keeps the main entry's binding): ${res.qualified.slice(0, 12).map((q) => `${q.name} = ${q.from}:${q.original}`).join(', ')}${res.qualified.length > 12 ? '…' : ''}`)
         if (opts.only) {
             units = units.filter((u) => u.name === opts.only)
             functions = functions.filter((f) => f.name === opts.only)

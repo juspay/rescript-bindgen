@@ -1,7 +1,7 @@
 // Self-contained smoke test — no network, no blend install required.
 // Writes a tiny .d.ts fixture, extracts + emits, and asserts the output
 // contains the expected ReScript constructs.
-import { extractComponent, extractModule, shapeHash, structuralSig } from '../src/extract.mjs'
+import { extractComponent, extractModule, shapeHash, structuralSig, subpathQualifiedName } from '../src/extract.mjs'
 import { emit, emitClass, emitFunction, report } from '../src/emit.mjs'
 import { typesEntry, packageEntries, scratchPathFromModuleUrl } from '../src/resolve.mjs'
 import { writeFileSync, readFileSync, mkdtempSync, mkdirSync } from 'fs'
@@ -338,7 +338,26 @@ const checks = [
       ['#147: type shared across subpaths is emitted ONCE', res.shared.entries.filter((e) => e.name === 'theme').length === 1],
       ['#147: enumerator returns main + concrete subpaths (CSS/wildcard skipped)', subs.length === 3 && subs.includes('') && subs.includes('/styles') && subs.includes('/button')],
       ['#147: re-export across subpaths binds ONCE as the main entry, no skip', re.components.filter((c) => c.name === 'Button').length === 1 && re.components.find((c) => c.name === 'Button').ir.import.from === 'demo' && !re.skipped.some((s) => s.name === 'Button')],
-      ['#147: same-name DIFFERENT symbol across subpaths is reported, not silent', col.components.filter((c) => c.name === 'Button').length === 1 && col.skipped.some((s) => s.name === 'Button' && /shadowed/.test(s.reason))],
+      // #248: a shadowed subpath export is no longer dropped — the main entry keeps the bare name and
+      // the other binds under a subpath-qualified name, its own @module and the ORIGINAL JS name.
+      ['#248: same-name DIFFERENT symbol: main keeps the bare name', col.components.filter((c) => c.name === 'Button').length === 1 && col.components.find((c) => c.name === 'Button').ir.import.from === 'demo'],
+      ['#248: shadowed subpath export binds as AltButton = demo/alt:"Button"', (() => {
+        const a = col.components.find((c) => c.name === 'AltButton')
+        return !!a && a.ir.import.from === 'demo/alt' && a.ir.import.jsName === 'Button' && !col.skipped.some((s) => s.name === 'Button')
+      })()],
+      ['#248: qualified naming rule', [
+        [['/deprecated/button', 'Button'], 'DeprecatedButton'],
+        [['/deprecated/button-group', 'ButtonGroup'], 'DeprecatedButtonGroup'],
+        [['/deprecated/text-input', 'TextInputTypes'], 'DeprecatedTextInputTextInputTypes'],
+        [['/lite', 'clsx'], 'liteClsx'],
+        [['/button', 'Button'], 'ButtonButton'],
+        [['/v1/my_widgets', 'Widget'], 'V1MyWidgetsWidget'],
+        [['/2d', 'Canvas'], null],
+        [['/', 'X'], null],
+        [['/x', '_priv'], null],
+        [['/x', '$dollar'], null],
+        [['/déprécié', 'Button'], null],
+      ].every(([[suf, n], want]) => subpathQualifiedName(suf, n) === want)],
       ['#149: solo bare `object` keyword → JSON.t (was string)', raw(solo?.type)],
       ['#149: object|Config → opaque module (typeRef to .t)', !!onp && onp.type?.kind === 'typeRef' && /OnPoint\.t$/.test(onp.type.to)],
       ['#149: opaque module has a JSON arm + the named Config arm', !!opq && (opq.members || []).some((x) => x.name === 'JSON') && (opq.members || []).some((x) => x.name === 'OnPointOptions')],
