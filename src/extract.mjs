@@ -3295,7 +3295,10 @@ export function extractModule(entryFile, opts = {}) {
     // `classTypes`/`classSink` accumulate so a class referenced across subpaths still resolves to `t`.
     const classTypes = new Map()
     const classSink = new Map() // className -> sink type name (within `InstanceTypes`)
-    const scopeOf = new Map()   // resolved namespace-member symbol -> { ns, member }
+    // resolved namespace-member symbol -> Map<entry `from`, { ns, member }> — per ENTRY, because
+    // `@scope(ns)` is only valid against a module that exports that namespace object (#248); the
+    // first-registered ref (insertion order) is the one namespace alias files use, as before.
+    const scopeOf = new Map()
     const nsNames = []
     const components = []
     const functions = []
@@ -3499,7 +3502,9 @@ export function extractModule(entryFile, opts = {}) {
         for (const m of checker.getExportsOfModule(s)) {
             let ms = m
             try { if (ms.flags & ts.SymbolFlags.Alias) ms = checker.getAliasedSymbol(ms) } catch { continue }
-            if (!scopeOf.has(ms)) scopeOf.set(ms, { ns, member: m.getName(), from })
+            if (!scopeOf.has(ms)) scopeOf.set(ms, new Map())
+            const byFrom = scopeOf.get(ms)
+            if (!byFrom.has(from)) byFrom.set(from, { ns, member: m.getName() })
         }
     }
 
@@ -3679,11 +3684,12 @@ export function extractModule(entryFile, opts = {}) {
             ir.import.isDefault = isDefault
             // Value reachable as a namespace member -> bind through the namespace object
             // (`@scope("Accordion") … = "Root"`); the flat export may be type-only. (#25)
-            const nsRef = scopeOf.get(sym)
-            // `@scope(ns)` is only valid against the module that exports the namespace object: a
-            // binding emitted from ANOTHER entry (a subpath re-exporting the member directly, or a
-            // #248 qualified binding) has no `ns` there — `require("pkg/sub").V1` is undefined.
-            if (nsRef && nsRef.from === from && !isDefault) {
+            // `@scope(ns)` only against a namespace THIS entry exports: a binding from an entry
+            // that re-exports the member directly (or a #248 qualified binding) has no `ns` object —
+            // `require("pkg/sub").V1` is undefined. Two entries exporting the same namespace (base-ui's
+            // `.` and `./accordion` both `export * as Accordion`) each keep their own scope.
+            const nsRef = scopeOf.get(sym)?.get(from)
+            if (nsRef && !isDefault) {
                 ir.import.scope = nsRef.ns
                 ir.import.jsName = nsRef.member
             }
@@ -3782,7 +3788,8 @@ export function extractModule(entryFile, opts = {}) {
     for (const ns of nsNames) {
         if (seen.has(ns)) { skipped.push({ name: ns, reason: 'ns-name-collision' }); continue }
         const members = []
-        for (const [msym, ref] of scopeOf) {
+        for (const [msym, byFrom] of scopeOf) {
+            const ref = byFrom.values().next().value
             if (ref.ns === ns && componentBySym.has(msym)) members.push({ member: ref.member, target: componentBySym.get(msym) })
         }
         if (members.length) namespaces.push({ name: ns, members: members.sort((a, b) => a.member.localeCompare(b.member)) })
