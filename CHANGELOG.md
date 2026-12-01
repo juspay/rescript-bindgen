@@ -21,7 +21,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   second subpath binds once. A qualified name never takes a name that any entry exports itself (whatever the
   `exports`-map key order), a namespace alias, a generated module (`*Types`, `*Bindings`, `CommonTypes`,
   `InstanceTypes`, `HtmlAttrs`, `JsFn`, …) or a compound-static module (`Menu.Item` → `MenuItem` wins, along with
-  its own statics). In any of those cases, and for plain (non-React) classes, non-identifier names and non-ASCII
+  its own statics). Default exports are reserved under their declaration name. A `typeof` compound static never
+  aliases a qualified binding (it gets its own scope-bound module, as before), so an eviction can't leave an alias
+  pointing at a different component. In any of those cases, and for plain (non-React) classes, non-identifier names and non-ASCII
   path segments, the old reported `subpath-name-shadowed` skip remains. Additive and `--subpaths`-only: without the flag the output is
   byte-identical. On the simulated blend #1664 package all 36 V1 components come back
   (`DeprecatedButton` … `DeprecatedUpload`) with the same field sets as today's V1 bindings, and the output

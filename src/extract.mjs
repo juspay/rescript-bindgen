@@ -3353,7 +3353,17 @@ export function extractModule(entryFile, opts = {}) {
         try {
             const src = program.getSourceFile(e.entry)
             const ms = src && entryModuleSymbol(checker, src, e.from)
-            if (ms) for (const x of checker.getExportsOfModule(ms)) reservedNames.add(x.getName().toLowerCase())
+            if (ms) for (const x of checker.getExportsOfModule(ms)) {
+                reservedNames.add(x.getName().toLowerCase())
+                // A default export binds under its DECLARATION's name (`export default DeprecatedButton`
+                // -> `deprecatedButton`), so reserve that too — same derivation as the main loop, and
+                // still symbol-only (alias resolution + declaration name text, no type checking).
+                if (x.getName() === 'default') {
+                    let ds = x
+                    if (ds.flags & ts.SymbolFlags.Alias) ds = checker.getAliasedSymbol(ds)
+                    reservedNames.add(defaultBindingName(ds, e.entry).toLowerCase())
+                }
+            }
         } catch { /* an unloadable entry is skipped (and reported) by the main loop below */ }
     }
 
@@ -3489,17 +3499,9 @@ export function extractModule(entryFile, opts = {}) {
         // would call `require("pkg").mitt`, which doesn't exist. The ReScript id prefers the
         // declaration's own name (e.g. `mitt`), even lowercase, falling back to the file name.
         const isDefault = exportName === 'default' || exportName === 'export='
-        let name = exportName
-        if (isDefault) {
-            // The aliased symbol of a default export is named `default`; the declaration keeps
-            // the real identifier (`function mitt` -> `mitt`), so prefer that for a tidy id.
-            const d0 = sym.valueDeclaration || (sym.declarations && sym.declarations[0])
-            const declName = d0 && d0.name && d0.name.getText && d0.name.getText()
-            const real = sym.getName()
-            name = (declName && declName !== 'default') ? declName
-                : (real && real !== 'default' && real !== 'export=') ? real
-                : guessName(entryFile)
-        }
+        // The aliased symbol of a default export is named `default`; the declaration keeps the real
+        // identifier (`function mitt` -> `mitt`), so prefer that for a tidy id (`defaultBindingName`).
+        let name = isDefault ? defaultBindingName(sym, entryFile) : exportName
         const jsName = isDefault ? 'default' : exportName
         if (seen.has(name)) {
             // Name already bound. If it's the SAME resolved symbol, this is a benign re-export across
@@ -3720,6 +3722,11 @@ export function extractModule(entryFile, opts = {}) {
                     let qs = checker.getSymbolAtLocation(pd.type.exprName)
                     if (qs && (qs.flags & ts.SymbolFlags.Alias)) qs = checker.getAliasedSymbol(qs)
                     target = (qs && componentBySym.get(qs)) || null
+                    // #248: never alias a subpath-QUALIFIED binding — a later compound static may evict
+                    // it and take its name, leaving `module Item = <that name>` pointing at a different
+                    // component. Build the scope-bound sibling instead (always runtime-correct, and what
+                    // a run without the qualified binding emitted).
+                    if (target && qualifiedNames.has(target)) target = null
                 } catch { /* unresolvable typeof: build a scope-bound sibling below (always runtime-correct) */ }
             }
             if (!target) {
@@ -4130,6 +4137,23 @@ function propagateTypeParams(shared) {
 function guessName(file) {
     const base = file.split('/').pop().replace(/\.d\.ts$/, '').replace(/\.tsx?$/, '')
     return base
+}
+
+/**
+ * Binding name of a DEFAULT export: the declaration's own identifier (`function mitt` -> `mitt`), else
+ * the resolved symbol's name, else the file name. Shared by `extractModule`'s loop and its #248 name
+ * pre-pass so the two can never disagree.
+ * @param {ts.Symbol} sym  the de-aliased default-export symbol
+ * @param {string} entryFile
+ * @returns {string}
+ */
+function defaultBindingName(sym, entryFile) {
+    const d0 = sym.valueDeclaration || (sym.declarations && sym.declarations[0])
+    const declName = d0 && d0.name && d0.name.getText && d0.name.getText()
+    const real = sym.getName()
+    return (declName && declName !== 'default') ? declName
+        : (real && real !== 'default' && real !== 'export=') ? real
+        : guessName(entryFile)
 }
 
 /**

@@ -1,0 +1,12 @@
+{
+  "name": "subpath-shadowed-order",
+  "version": "1.0.0",
+  "//": "#248 order guards: `./menu/item` (a qualified `MenuItem`) is walked BEFORE `./menu`, whose `Menu.Item` static later evicts it — a `typeof` static must not have aliased the evictable name. And a DEFAULT export binds under its declaration name, which must be reserved before any qualification regardless of key order (`./deprecated/card` precedes `./compat`).",
+  "exports": {
+    ".": { "types": "./index.d.ts" },
+    "./menu/item": { "types": "./menu/item.d.ts" },
+    "./menu": { "types": "./menu.d.ts" },
+    "./deprecated/card": { "types": "./deprecated/card.d.ts" },
+    "./compat": { "types": "./compat.d.ts" }
+  }
+}
