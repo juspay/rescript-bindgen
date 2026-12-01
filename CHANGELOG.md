@@ -5,6 +5,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--subpaths`: `@scope(ns)` is only applied against the entry that exports the namespace** (#248). With a main
+  entry `export * as V1 from './v1'` and a subpath re-exporting `V1`'s member directly, the subpath binding was
+  emitted as `@module("pkg/sub") @scope("V1")` — `require("pkg/sub").V1` is undefined at runtime. It now binds
+  `@module("pkg/sub")` directly (the namespace alias module still points at it). Pre-existing since #147, and made
+  reachable for qualified bindings by the change below; output changes only for that broken shape.
+
 ### Added
 
 - **`--subpaths`: a shadowed subpath export binds under a subpath-qualified name instead of being

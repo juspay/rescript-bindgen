@@ -3350,21 +3350,33 @@ export function extractModule(entryFile, opts = {}) {
     // handled where the compound pass creates them instead (see `evictQualified`).
     const reservedNames = new Set()
     if (entries.length > 1) for (const e of entries) {
+        let ms = null
         try {
             const src = program.getSourceFile(e.entry)
-            const ms = src && entryModuleSymbol(checker, src, e.from)
-            if (ms) for (const x of checker.getExportsOfModule(ms)) {
-                reservedNames.add(x.getName().toLowerCase())
-                // A default export binds under its DECLARATION's name (`export default DeprecatedButton`
-                // -> `deprecatedButton`), so reserve that too — same derivation as the main loop, and
-                // still symbol-only (alias resolution + declaration name text, no type checking).
-                if (x.getName() === 'default') {
+            ms = src && entryModuleSymbol(checker, src, e.from)
+        } catch { /* an unloadable entry is skipped (and reported) by the main loop below */ }
+        if (!ms) continue
+        let exps = []
+        try { exps = checker.getExportsOfModule(ms) } catch { /* reported by the main loop */ }
+        for (const x of exps) {
+            reservedNames.add(x.getName().toLowerCase())
+            // A default export binds under its DECLARATION's name (`export default DeprecatedButton`
+            // -> `deprecatedButton`), so reserve that too — same derivation as the main loop, and
+            // still symbol-only (alias resolution + declaration name text, no type checking). Per
+            // export, so one unresolvable alias can't drop the rest of the entry's reservations.
+            if (x.getName() === 'default') {
+                try {
                     let ds = x
                     if (ds.flags & ts.SymbolFlags.Alias) ds = checker.getAliasedSymbol(ds)
                     reservedNames.add(defaultBindingName(ds, e.entry).toLowerCase())
-                }
+                } catch { /* unresolvable: the main loop reports it */ }
             }
-        } catch { /* an unloadable entry is skipped (and reported) by the main loop below */ }
+        }
+        // `export = value` binds under the value's declaration name the same way (#102).
+        try {
+            const r = checker.resolveExternalModuleSymbol(ms)
+            if (r && r !== ms) reservedNames.add(defaultBindingName(r, e.entry).toLowerCase())
+        } catch { /* malformed external module: nothing extra to reserve */ }
     }
 
     for (const __entry of entries) {
@@ -3487,7 +3499,7 @@ export function extractModule(entryFile, opts = {}) {
         for (const m of checker.getExportsOfModule(s)) {
             let ms = m
             try { if (ms.flags & ts.SymbolFlags.Alias) ms = checker.getAliasedSymbol(ms) } catch { continue }
-            if (!scopeOf.has(ms)) scopeOf.set(ms, { ns, member: m.getName() })
+            if (!scopeOf.has(ms)) scopeOf.set(ms, { ns, member: m.getName(), from })
         }
     }
 
@@ -3668,7 +3680,10 @@ export function extractModule(entryFile, opts = {}) {
             // Value reachable as a namespace member -> bind through the namespace object
             // (`@scope("Accordion") … = "Root"`); the flat export may be type-only. (#25)
             const nsRef = scopeOf.get(sym)
-            if (nsRef && !isDefault) {
+            // `@scope(ns)` is only valid against the module that exports the namespace object: a
+            // binding emitted from ANOTHER entry (a subpath re-exporting the member directly, or a
+            // #248 qualified binding) has no `ns` there — `require("pkg/sub").V1` is undefined.
+            if (nsRef && nsRef.from === from && !isDefault) {
                 ir.import.scope = nsRef.ns
                 ir.import.jsName = nsRef.member
             }

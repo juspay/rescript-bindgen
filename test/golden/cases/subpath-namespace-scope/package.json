@@ -1,0 +1,9 @@
+{
+  "name": "subpath-namespace-scope",
+  "version": "1.0.0",
+  "//": "#248: `@scope(ns)` is only valid against the entry that exports the namespace. The main entry's `V1` namespace holds the v1 `Button`; `./deprecated/button` re-exports that same `Button` directly, so its (qualified) binding must NOT carry `@scope(\"V1\")` — `require(\"demo/deprecated/button\").V1` is undefined.",
+  "exports": {
+    ".": { "types": "./index.d.ts" },
+    "./deprecated/button": { "types": "./deprecated/button.d.ts" }
+  }
+}
