@@ -357,6 +357,7 @@ const checks = [
         [['/x', '_priv'], null],
         [['/x', '$dollar'], null],
         [['/déprécié', 'Button'], null],
+        [['/deprecated/button.js', 'Button'], 'DeprecatedButton'],
       ].every(([[suf, n], want]) => subpathQualifiedName(suf, n) === want)],
       ['#149: solo bare `object` keyword → JSON.t (was string)', raw(solo?.type)],
       ['#149: object|Config → opaque module (typeRef to .t)', !!onp && onp.type?.kind === 'typeRef' && /OnPoint\.t$/.test(onp.type.to)],

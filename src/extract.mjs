@@ -3309,7 +3309,9 @@ export function extractModule(entryFile, opts = {}) {
     const firstSym = new Map() // export name -> the first resolved symbol bound under it (#147 shadow check)
     const qualified = [] // #248: shadowed subpath exports re-bound under a subpath-qualified name
     const qualifiedSyms = new Set() // #248: resolved symbols already bound under a qualified name
-    const qualifiedNames = new Set() // #248: module/value names bound by qualification (evictable)
+    // #248: names that did not exist before qualification and may be taken back — every qualified
+    // binding, plus every compound-static module built UNDER one (`DeprecatedMenu` -> `DeprecatedMenuItem`).
+    const evictableNames = new Set()
     // #248: undo a qualified binding whose name a compound static needs — the static is the package's
     // own documented `Parent.Member` path, so it wins; the shadowed export is reported as before.
     // Whatever kind it bound as goes (a function stays in `seen` too and would push the static to a
@@ -3321,9 +3323,11 @@ export function extractModule(entryFile, opts = {}) {
     function dropBinding(n) {
         const ci = components.findIndex((c) => c.name === n)
         if (ci >= 0) evictedIrs.add(components.splice(ci, 1)[0].ir)
+        // A surviving parent's `module X = n` alias would now point at whatever takes `n` next.
+        for (const c of components) if (c.ir.statics) c.ir.statics = c.ir.statics.filter((a) => a.target !== n)
         for (let fi; (fi = functions.findIndex((f) => f.name === n)) >= 0;) functions.splice(fi, 1)
         for (const [k, v] of componentBySym) if (v === n) componentBySym.delete(k)
-        seen.delete(n); firstSym.delete(n)
+        seen.delete(n); firstSym.delete(n); evictableNames.delete(n)
     }
     function evictQualified(n) {
         dropBinding(n)
@@ -3336,8 +3340,10 @@ export function extractModule(entryFile, opts = {}) {
         }
         const qi = qualified.findIndex((q) => q.name === n)
         const q = qi >= 0 ? qualified.splice(qi, 1)[0] : null
-        qualifiedNames.delete(n)
-        skipped.push({ name: q ? q.original : n, reason: `subpath-name-shadowed (a different '${q ? q.original : n}' from another entry keeps the first/main binding; qualified name '${n}' is a compound-static module)` })
+        evictableNames.delete(n)
+        skipped.push(q
+            ? { name: q.original, reason: `subpath-name-shadowed (a different '${q.original}' from another entry keeps the first/main binding; qualified name '${n}' is a compound-static module)` }
+            : { name: n, reason: `subpath-qualified-static-evicted (a static under a qualified binding; '${n}' is a compound-static module of another binding)` })
     }
     const componentBySym = new Map() // resolved symbol -> emitted module name (for NS alias files)
     const compounds = [] // component exports queued for the compound-statics pass below (#100)
@@ -3546,7 +3552,7 @@ export function extractModule(entryFile, opts = {}) {
             }
             qualified.push({ name: q, original: name, from })
             qualifiedSyms.add(sym)
-            qualifiedNames.add(q)
+            evictableNames.add(q)
             name = q
         }
         firstSym.set(name, sym)
@@ -3747,15 +3753,22 @@ export function extractModule(entryFile, opts = {}) {
                     // it and take its name, leaving `module Item = <that name>` pointing at a different
                     // component. Build the scope-bound sibling instead (always runtime-correct, and what
                     // a run without the qualified binding emitted).
-                    if (target && qualifiedNames.has(target)) target = null
+                    if (target && evictableNames.has(target)) target = null
                 } catch { /* unresolvable typeof: build a scope-bound sibling below (always runtime-correct) */ }
             }
             if (!target) {
                 let modName = cc.parentName + pascal(member), n2 = 2
-                // #248: a subpath-qualified binding must never take a compound static's module name
-                // (`./menu`'s shadowed `Item` -> `MenuItem` vs the same subpath's `Menu.Item`): the
-                // static keeps `MenuItem` and the qualified binding goes back to the reported skip.
-                if (qualifiedNames.has(modName)) evictQualified(modName)
+                // #248: names under a qualified binding are new — they never displace anything. A static
+                // of a QUALIFIED parent takes its name only if no entry exports it and nothing holds it
+                // (no `…2` minting); otherwise it is reported. Any other static takes its name back from
+                // a qualified binding or such a static (`./menu`'s shadowed `Item` -> `MenuItem` vs the
+                // same subpath's `Menu.Item`), which then goes to the reported skip.
+                const derived = evictableNames.has(cc.parentName)
+                if (derived && (seen.has(modName) || isReservedQualifiedName(modName, reservedNames))) {
+                    skipped.push({ name: label, reason: `subpath-qualified-static-name-taken ('${modName}')` })
+                    continue
+                }
+                if (!derived && evictableNames.has(modName)) evictQualified(modName)
                 while (seen.has(modName)) modName = cc.parentName + pascal(member) + n2++
                 try {
                     const cir = buildComponentIR(checker, p, source, modName, from, { ...opts, shared })
@@ -3765,6 +3778,7 @@ export function extractModule(entryFile, opts = {}) {
                         seen.add(modName)
                         components.push({ name: modName, ir: cir })
                         staticParent.set(cir, cc.parentIr)
+                        if (derived) evictableNames.add(modName)
                         target = modName
                         if (cc.depth < 3) compounds.push({ parentName: modName, parentIr: cir, type: pt, decl: cc.decl, depth: cc.depth + 1, scopePath: [...cc.scopePath, member] })
                     } else skipped.push({ name: label, reason: 'no-props' })
@@ -4206,7 +4220,8 @@ export function subpathQualifiedName(suffix, name) {
     // such exports keep the reported skip instead.
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) return null
     const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
-    const segs = suffix.split('/').filter((s) => s.length)
+    // A file-style segment (`./deprecated/button.js`) is compared and prefixed without its extension.
+    const segs = suffix.split('/').filter((s) => s.length).map((s) => s.replace(/\.(m|c)?js$/, ''))
     if (!segs.length || segs.some((s) => !/^[A-Za-z0-9._-]+$/.test(s))) return null
     const kept = segs.filter((s) => norm(s) !== norm(name))
     const parts = (kept.length ? kept : segs).flatMap((s) => s.split(/[^A-Za-z0-9]+/)).filter(Boolean)
