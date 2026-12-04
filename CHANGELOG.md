@@ -5,6 +5,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0-beta.11] — 2026-12-04
+
 ### Fixed
 
 - **`--subpaths`: `@scope(ns)` is only applied against an entry that exports the namespace** (#248). With a main
