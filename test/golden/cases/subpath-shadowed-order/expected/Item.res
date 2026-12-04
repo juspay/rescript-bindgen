@@ -1,0 +1,6 @@
+type props = {
+  root: string,
+}
+
+@module("demo")
+external make: React.component<props> = "Item"

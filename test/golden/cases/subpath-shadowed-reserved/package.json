@@ -1,0 +1,28 @@
+{
+  "name": "subpath-shadowed-reserved",
+  "version": "1.0.0",
+  "//": "#248 guards: a subpath-qualified name must never take a name that ANY entry exports (whatever the exports-map key order), a main-entry namespace alias, or a generated module file. Each shadowed export here keeps the reported subpath-name-shadowed skip instead.",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    },
+    "./deprecated/button": {
+      "types": "./deprecated/button.d.ts"
+    },
+    "./compat": {
+      "types": "./compat.d.ts"
+    },
+    "./ns": {
+      "types": "./ns.d.ts"
+    },
+    "./shared": {
+      "types": "./shared.d.ts"
+    },
+    "./menu": {
+      "types": "./menu.d.ts"
+    },
+    "./tab": {
+      "types": "./tab.d.ts"
+    }
+  }
+}

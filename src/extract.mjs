@@ -3295,7 +3295,10 @@ export function extractModule(entryFile, opts = {}) {
     // `classTypes`/`classSink` accumulate so a class referenced across subpaths still resolves to `t`.
     const classTypes = new Map()
     const classSink = new Map() // className -> sink type name (within `InstanceTypes`)
-    const scopeOf = new Map()   // resolved namespace-member symbol -> { ns, member }
+    // resolved namespace-member symbol -> Map<entry `from`, { ns, member }> — per ENTRY, because
+    // `@scope(ns)` is only valid against a module that exports that namespace object (#248); the
+    // first-registered ref (insertion order) is the one namespace alias files use, as before.
+    const scopeOf = new Map()
     const nsNames = []
     const components = []
     const functions = []
@@ -3304,8 +3307,86 @@ export function extractModule(entryFile, opts = {}) {
     const globalEntries = [] // #194: scoped global entry points (e.g. `navigator.gpu`) from global-only .d.ts
     const seen = new Set()
     const firstSym = new Map() // export name -> the first resolved symbol bound under it (#147 shadow check)
+    const qualified = [] // #248: shadowed subpath exports re-bound under a subpath-qualified name
+    const qualifiedSyms = new Set() // #248: resolved symbols already bound under a qualified name
+    // #248: names that did not exist before qualification and may be taken back — every qualified
+    // binding, plus every compound-static module built UNDER one (`DeprecatedMenu` -> `DeprecatedMenuItem`).
+    const evictableNames = new Set()
+    // #248: undo a qualified binding whose name a compound static needs — the static is the package's
+    // own documented `Parent.Member` path, so it wins; the shadowed export is reported as before.
+    // Whatever kind it bound as goes (a function stays in `seen` too and would push the static to a
+    // `…2` suffix), and so does every static module already built UNDER an evicted component, whose
+    // names derive from the qualified name; statics still queued for it are dropped by the compound
+    // pass (`evictedIrs`).
+    const staticParent = new Map() // static module's IR -> its parent's IR (compound pass, #100)
+    const evictedIrs = new Set()
+    function dropBinding(n) {
+        const ci = components.findIndex((c) => c.name === n)
+        if (ci >= 0) evictedIrs.add(components.splice(ci, 1)[0].ir)
+        // A surviving parent's `module X = n` alias would now point at whatever takes `n` next.
+        for (const c of components) if (c.ir.statics) c.ir.statics = c.ir.statics.filter((a) => a.target !== n)
+        for (let fi; (fi = functions.findIndex((f) => f.name === n)) >= 0;) functions.splice(fi, 1)
+        for (const [k, v] of componentBySym) if (v === n) componentBySym.delete(k)
+        seen.delete(n); firstSym.delete(n); evictableNames.delete(n)
+    }
+    function evictQualified(n) {
+        dropBinding(n)
+        for (let grew = true; grew;) {
+            grew = false
+            for (const c of [...components]) {
+                if (!evictedIrs.has(staticParent.get(c.ir))) continue
+                dropBinding(c.name); grew = true
+            }
+        }
+        const qi = qualified.findIndex((q) => q.name === n)
+        const q = qi >= 0 ? qualified.splice(qi, 1)[0] : null
+        evictableNames.delete(n)
+        skipped.push(q
+            ? { name: q.original, reason: `subpath-name-shadowed (a different '${q.original}' from another entry keeps the first/main binding; qualified name '${n}' is a compound-static module)` }
+            : { name: n, reason: `subpath-qualified-static-evicted (a static under a qualified binding; '${n}' is a compound-static module of another binding)` })
+    }
     const componentBySym = new Map() // resolved symbol -> emitted module name (for NS alias files)
     const compounds = [] // component exports queued for the compound-statics pass below (#100)
+
+    // #248: every bare export name of EVERY entry (main + all subpaths, namespaces included), reserved
+    // up front so a subpath-qualified name can never take a name some entry exports itself — subpaths
+    // run in `exports`-map key order, so a check against what is bound SO FAR would let a qualified
+    // `DeprecatedButton` grab a later subpath's own `DeprecatedButton` (or the main entry's
+    // `export * as NS`), silently re-pointing an existing module. Case-folded: module names are file
+    // names, and macOS/Windows file systems are case-insensitive. SYMBOL-only on purpose: resolving
+    // export TYPES here would change the checker's resolution order and with it shared-type naming
+    // and union arm order (a #190 public-name break) — compound-static names, which need types, are
+    // handled where the compound pass creates them instead (see `evictQualified`).
+    const reservedNames = new Set()
+    if (entries.length > 1) for (const e of entries) {
+        let ms = null
+        try {
+            const src = program.getSourceFile(e.entry)
+            ms = src && entryModuleSymbol(checker, src, e.from)
+        } catch { /* an unloadable entry is skipped (and reported) by the main loop below */ }
+        if (!ms) continue
+        let exps = []
+        try { exps = checker.getExportsOfModule(ms) } catch { /* reported by the main loop */ }
+        for (const x of exps) {
+            reservedNames.add(x.getName().toLowerCase())
+            // A default export binds under its DECLARATION's name (`export default DeprecatedButton`
+            // -> `deprecatedButton`), so reserve that too — same derivation as the main loop, and
+            // still symbol-only (alias resolution + declaration name text, no type checking). Per
+            // export, so one unresolvable alias can't drop the rest of the entry's reservations.
+            if (x.getName() === 'default') {
+                try {
+                    let ds = x
+                    if (ds.flags & ts.SymbolFlags.Alias) ds = checker.getAliasedSymbol(ds)
+                    reservedNames.add(defaultBindingName(ds, e.entry).toLowerCase())
+                } catch { /* unresolvable: the main loop reports it */ }
+            }
+        }
+        // `export = value` binds under the value's declaration name the same way (#102).
+        try {
+            const r = checker.resolveExternalModuleSymbol(ms)
+            if (r && r !== ms) reservedNames.add(defaultBindingName(r, e.entry).toLowerCase())
+        } catch { /* malformed external module: nothing extra to reserve */ }
+    }
 
     for (const __entry of entries) {
     const entryFile = __entry.entry
@@ -3427,7 +3508,9 @@ export function extractModule(entryFile, opts = {}) {
         for (const m of checker.getExportsOfModule(s)) {
             let ms = m
             try { if (ms.flags & ts.SymbolFlags.Alias) ms = checker.getAliasedSymbol(ms) } catch { continue }
-            if (!scopeOf.has(ms)) scopeOf.set(ms, { ns, member: m.getName() })
+            if (!scopeOf.has(ms)) scopeOf.set(ms, new Map())
+            const byFrom = scopeOf.get(ms)
+            if (!byFrom.has(from)) byFrom.set(from, { ns, member: m.getName() })
         }
     }
 
@@ -3439,28 +3522,38 @@ export function extractModule(entryFile, opts = {}) {
         // would call `require("pkg").mitt`, which doesn't exist. The ReScript id prefers the
         // declaration's own name (e.g. `mitt`), even lowercase, falling back to the file name.
         const isDefault = exportName === 'default' || exportName === 'export='
-        let name = exportName
-        if (isDefault) {
-            // The aliased symbol of a default export is named `default`; the declaration keeps
-            // the real identifier (`function mitt` -> `mitt`), so prefer that for a tidy id.
-            const d0 = sym.valueDeclaration || (sym.declarations && sym.declarations[0])
-            const declName = d0 && d0.name && d0.name.getText && d0.name.getText()
-            const real = sym.getName()
-            name = (declName && declName !== 'default') ? declName
-                : (real && real !== 'default' && real !== 'export=') ? real
-                : guessName(entryFile)
-        }
+        // The aliased symbol of a default export is named `default`; the declaration keeps the real
+        // identifier (`function mitt` -> `mitt`), so prefer that for a tidy id (`defaultBindingName`).
+        let name = isDefault ? defaultBindingName(sym, entryFile) : exportName
         const jsName = isDefault ? 'default' : exportName
         if (seen.has(name)) {
             // Name already bound. If it's the SAME resolved symbol, this is a benign re-export across
             // subpaths (base-ui's `.` re-exporting `./accordion`'s `Accordion`) — keep the first/main
-            // binding silently. If it's a DIFFERENT symbol, a genuinely distinct export is being
-            // shadowed (clsx's `./lite` `clsx` vs the main `clsx`) — surface it instead of a silent
-            // drop (no silent caps). (#147)
-            if (firstSym.has(name) && firstSym.get(name) !== sym) {
-                skipped.push({ name, reason: `subpath-name-shadowed (a different '${name}' from another entry keeps the first/main binding)` })
+            // binding silently. (#147)
+            if (!firstSym.has(name) || firstSym.get(name) === sym) continue
+            // The same shadowed symbol re-exported by a SECOND subpath is already bound under its
+            // first qualified name — one binding per symbol, like the bare-name case above.
+            if (qualifiedSyms.has(sym)) continue
+            // A DIFFERENT symbol under a taken name: a genuinely distinct export is shadowed (clsx's
+            // `./lite` `clsx`; blend's `./deprecated/button` V1 `Button` vs the root's V2 `Button`).
+            // The first/main binding keeps the bare name — no existing public path moves (#190) — and
+            // this one binds under a subpath-qualified name (`DeprecatedButton`, `liteClsx`) with its
+            // own `@module("pkg/sub")` and the ORIGINAL JS name, so it stays reachable. (#248)
+            // Fall back to the reported skip when there is no subpath to qualify by, the qualified
+            // name is itself taken (bound so far, exported by ANY entry, or a generated module's name),
+            // or it is a plain (non-React) class: the class pre-pass above keyed its instance type by
+            // the bare export name, so renaming the module would split the two.
+            const q = __entry !== entries[0] && !(sym.flags & ts.SymbolFlags.Class && !reactClassComponentProps(sym, checker))
+                ? subpathQualifiedName(subpathSuffix(from, entries[0].from), name)
+                : null
+            if (!q || seen.has(q) || isReservedQualifiedName(q, reservedNames)) {
+                skipped.push({ name, reason: `subpath-name-shadowed (a different '${name}' from another entry keeps the first/main binding${q ? `; qualified name '${q}' is also taken` : ''})` })
+                continue
             }
-            continue
+            qualified.push({ name: q, original: name, from })
+            qualifiedSyms.add(sym)
+            evictableNames.add(q)
+            name = q
         }
         firstSym.set(name, sym)
         const decl = sym.valueDeclaration || (sym.declarations && sym.declarations[0])
@@ -3597,7 +3690,11 @@ export function extractModule(entryFile, opts = {}) {
             ir.import.isDefault = isDefault
             // Value reachable as a namespace member -> bind through the namespace object
             // (`@scope("Accordion") … = "Root"`); the flat export may be type-only. (#25)
-            const nsRef = scopeOf.get(sym)
+            // `@scope(ns)` only against a namespace THIS entry exports: a binding from an entry
+            // that re-exports the member directly (or a #248 qualified binding) has no `ns` object —
+            // `require("pkg/sub").V1` is undefined. Two entries exporting the same namespace (base-ui's
+            // `.` and `./accordion` both `export * as Accordion`) each keep their own scope.
+            const nsRef = scopeOf.get(sym)?.get(from)
             if (nsRef && !isDefault) {
                 ir.import.scope = nsRef.ns
                 ir.import.jsName = nsRef.member
@@ -3632,6 +3729,7 @@ export function extractModule(entryFile, opts = {}) {
     // (antd's Table.Summary.Row) recurse via the queue, depth-capped defensively.
     while (compounds.length) {
         const cc = compounds.shift()
+        if (evictedIrs.has(cc.parentIr)) continue // #248: parent was an evicted qualified binding
         const aliases = []
         for (const p of callableOwnProps(cc.type, checker, cc.decl)) {
             const member = p.getName()
@@ -3651,10 +3749,26 @@ export function extractModule(entryFile, opts = {}) {
                     let qs = checker.getSymbolAtLocation(pd.type.exprName)
                     if (qs && (qs.flags & ts.SymbolFlags.Alias)) qs = checker.getAliasedSymbol(qs)
                     target = (qs && componentBySym.get(qs)) || null
+                    // #248: never alias a subpath-QUALIFIED binding — a later compound static may evict
+                    // it and take its name, leaving `module Item = <that name>` pointing at a different
+                    // component. Build the scope-bound sibling instead (always runtime-correct, and what
+                    // a run without the qualified binding emitted).
+                    if (target && evictableNames.has(target)) target = null
                 } catch { /* unresolvable typeof: build a scope-bound sibling below (always runtime-correct) */ }
             }
             if (!target) {
                 let modName = cc.parentName + pascal(member), n2 = 2
+                // #248: names under a qualified binding are new — they never displace anything. A static
+                // of a QUALIFIED parent takes its name only if no entry exports it and nothing holds it
+                // (no `…2` minting); otherwise it is reported. Any other static takes its name back from
+                // a qualified binding or such a static (`./menu`'s shadowed `Item` -> `MenuItem` vs the
+                // same subpath's `Menu.Item`), which then goes to the reported skip.
+                const derived = evictableNames.has(cc.parentName)
+                if (derived && (seen.has(modName) || isReservedQualifiedName(modName, reservedNames))) {
+                    skipped.push({ name: label, reason: `subpath-qualified-static-name-taken ('${modName}')` })
+                    continue
+                }
+                if (!derived && evictableNames.has(modName)) evictQualified(modName)
                 while (seen.has(modName)) modName = cc.parentName + pascal(member) + n2++
                 try {
                     const cir = buildComponentIR(checker, p, source, modName, from, { ...opts, shared })
@@ -3663,6 +3777,8 @@ export function extractModule(entryFile, opts = {}) {
                     if (cir.props.length || cir.attrsBase || (cir.baseSpreads && cir.baseSpreads.length)) {
                         seen.add(modName)
                         components.push({ name: modName, ir: cir })
+                        staticParent.set(cir, cc.parentIr)
+                        if (derived) evictableNames.add(modName)
                         target = modName
                         if (cc.depth < 3) compounds.push({ parentName: modName, parentIr: cir, type: pt, decl: cc.decl, depth: cc.depth + 1, scopePath: [...cc.scopePath, member] })
                     } else skipped.push({ name: label, reason: 'no-props' })
@@ -3686,7 +3802,8 @@ export function extractModule(entryFile, opts = {}) {
     for (const ns of nsNames) {
         if (seen.has(ns)) { skipped.push({ name: ns, reason: 'ns-name-collision' }); continue }
         const members = []
-        for (const [msym, ref] of scopeOf) {
+        for (const [msym, byFrom] of scopeOf) {
+            const ref = byFrom.values().next().value
             if (ref.ns === ns && componentBySym.has(msym)) members.push({ member: ref.member, target: componentBySym.get(msym) })
         }
         if (members.length) namespaces.push({ name: ns, members: members.sort((a, b) => a.member.localeCompare(b.member)) })
@@ -3808,7 +3925,7 @@ export function extractModule(entryFile, opts = {}) {
     // tombstones; carry every old readable/legacy name as a compatibility alias.
     applyPublicNameRegistry(shared, shared.priorPublicTypes)
 
-    return { components, functions, classes, skipped, shared, namespaces, globalEntries }
+    return { components, functions, classes, skipped, shared, namespaces, globalEntries, qualified }
 }
 
 /** Re-link a past-bound `{kind:'opaque', relinkId}` node to the record entry that has since been
@@ -4056,6 +4173,86 @@ function propagateTypeParams(shared) {
 function guessName(file) {
     const base = file.split('/').pop().replace(/\.d\.ts$/, '').replace(/\.tsx?$/, '')
     return base
+}
+
+/**
+ * Binding name of a DEFAULT export: the declaration's own identifier (`function mitt` -> `mitt`), else
+ * the resolved symbol's name, else the file name. Shared by `extractModule`'s loop and its #248 name
+ * pre-pass so the two can never disagree.
+ * @param {ts.Symbol} sym  the de-aliased default-export symbol
+ * @param {string} entryFile
+ * @returns {string}
+ */
+function defaultBindingName(sym, entryFile) {
+    const d0 = sym.valueDeclaration || (sym.declarations && sym.declarations[0])
+    const declName = d0 && d0.name && d0.name.getText && d0.name.getText()
+    const real = sym.getName()
+    return (declName && declName !== 'default') ? declName
+        : (real && real !== 'default' && real !== 'export=') ? real
+        : guessName(entryFile)
+}
+
+/**
+ * The `exports`-map suffix of a subpath entry's `@module` name: `pkg/deprecated/button` under base
+ * `pkg` -> `/deprecated/button`. A `from` not under the base (a custom `--from`) is used whole. (#248)
+ * @param {string} from  the entry's `@module` name
+ * @param {string} base  the main entry's `@module` name
+ * @returns {string}
+ */
+function subpathSuffix(from, base) {
+    return base && from.startsWith(base + '/') ? from.slice(base.length) : from
+}
+
+/**
+ * Deterministic binding name for a subpath export shadowed by a different same-name export (#248).
+ * Subpath segments that ARE the export name (case / `-` / `_` insensitive: `button-group` ≡
+ * `ButtonGroup`) are dropped so `./deprecated/button` + `Button` reads `DeprecatedButton`, not
+ * `DeprecatedButtonButton`; the rest PascalCase into a prefix. If every segment was the name
+ * (`./button` re-exporting a DIFFERENT `Button`) all segments are kept. A lowercase export keeps
+ * its case: `./lite` + `clsx` -> `liteClsx`. Returns null when the suffix has no usable segment.
+ * @param {string} suffix  e.g. `/deprecated/button`
+ * @param {string} name    the export's binding name, e.g. `Button`
+ * @returns {string|null}
+ */
+export function subpathQualifiedName(suffix, name) {
+    // Only plain identifiers and ASCII path segments: a `_priv`/`$x` export or a `déprécié` segment
+    // would be mangled by emit's id sanitizer into a name the run log and consumers can't predict —
+    // such exports keep the reported skip instead.
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) return null
+    const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+    // A file-style segment (`./deprecated/button.js`) is compared and prefixed without its extension.
+    const segs = suffix.split('/').filter((s) => s.length).map((s) => s.replace(/\.(m|c)?js$/, ''))
+    if (!segs.length || segs.some((s) => !/^[A-Za-z0-9._-]+$/.test(s))) return null
+    const kept = segs.filter((s) => norm(s) !== norm(name))
+    const parts = (kept.length ? kept : segs).flatMap((s) => s.split(/[^A-Za-z0-9]+/)).filter(Boolean)
+    if (!parts.length) return null
+    const prefix = parts.map((p) => p[0].toUpperCase() + p.slice(1)).join('')
+    const q = /^[a-z]/.test(name)
+        ? prefix[0].toLowerCase() + prefix.slice(1) + name[0].toUpperCase() + name.slice(1)
+        : prefix + name
+    // A ReScript module / value id cannot start with a digit (`./2d` + `Canvas`).
+    return /^[0-9]/.test(q) ? null : q
+}
+
+// Module names bindgen itself generates (cli.mjs / emit.mjs) besides the `<Home>Types` / `<Pkg>Bindings`
+// families — a qualified component must never overwrite one of these files. (#248)
+const GENERATED_MODULES = new Set(['commontypes', 'instancetypes', 'sharedtypes', 'webtypes', 'htmlattrs', 'jsfn'])
+
+/**
+ * Whether a subpath-qualified name (#248) would collide with something it must not replace: a bare
+ * export name of any entry (`reserved`, case-folded) or a generated module/file. An UPPERCASE name is
+ * its own `.res` file, so it also may not end in `Types` / `Bindings` (the shared-type homes and the
+ * functions file are named that way and are not in `seen`). A lowercase name is a value inside the
+ * functions file, where only `seen` / `reserved` matter.
+ * @param {string} q
+ * @param {Set<string>} reserved
+ * @returns {boolean}
+ */
+function isReservedQualifiedName(q, reserved) {
+    const lq = q.toLowerCase()
+    if (reserved.has(lq)) return true
+    if (/^[a-z]/.test(q)) return false
+    return GENERATED_MODULES.has(lq) || /(types|bindings)$/.test(lq)
 }
 
 /** Max recursion depth for classify (complex library types are deeply nested). */

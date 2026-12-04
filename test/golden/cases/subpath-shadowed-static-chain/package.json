@@ -1,0 +1,11 @@
+{
+  "name": "subpath-shadowed-static-chain",
+  "version": "1.0.0",
+  "//": "#248: statics built UNDER a qualified binding are new names and never displace anything. `./deprecated/menu`'s shadowed `Menu` binds as `DeprecatedMenu`; its static `ItemIcon` would be `DeprecatedMenuItemIcon`, which `./zz`'s own `DeprecatedMenuItem.Icon` static needs (later in key order) -> evicted, zz keeps it as on main. Its static `Other` would be `DeprecatedMenuOther`, a name `./yy` exports -> reported, never minted as `…2`.",
+  "exports": {
+    ".": { "types": "./index.d.ts" },
+    "./deprecated/menu": { "types": "./deprecated/menu.d.ts" },
+    "./zz": { "types": "./zz.d.ts" },
+    "./yy": { "types": "./yy.d.ts" }
+  }
+}

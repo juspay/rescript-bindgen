@@ -5,6 +5,43 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--subpaths`: `@scope(ns)` is only applied against an entry that exports the namespace** (#248). With a main
+  entry `export * as V1 from './v1'` and a subpath re-exporting `V1`'s member directly, the subpath binding was
+  emitted as `@module("pkg/sub") @scope("V1")` — `require("pkg/sub").V1` is undefined at runtime. Namespace refs are
+  now kept per entry: a binding takes the scope of a namespace ITS entry exports (two entries exporting the same
+  namespace each keep theirs, base-ui's `.` + `./accordion`), else binds `@module("pkg/sub")` directly (the
+  namespace alias module still points at it). Pre-existing since #147, and made reachable for qualified bindings by
+  the change below; output changes only for that broken shape.
+
+### Added
+
+- **`--subpaths`: a shadowed subpath export binds under a subpath-qualified name instead of being dropped** (#248).
+  When a subpath exports a DIFFERENT symbol under a name the main entry already binds, bindgen used to keep the main
+  binding and report the other as `subpath-name-shadowed`, so it could not be reached from ReScript. This is the
+  pattern blend uses to make V2 the default (juspay/blend-design-system#1664): the root `Button` becomes V2 and V1
+  stays only under `./deprecated/button`. The shadowed export now binds under a deterministic qualified name with
+  its own `@module("pkg/sub")` and its ORIGINAL JS name (`DeprecatedButton` →
+  `@module("@juspay/blend-design-system/deprecated/button") … = "Button"`), so consumers can stay on V1 and migrate
+  one component at a time. Naming: subpath segments that are the export name itself (case / `-` / `_` insensitive)
+  are dropped and the rest PascalCased into a prefix (`./deprecated/button-group` + `ButtonGroup` →
+  `DeprecatedButtonGroup`); a lowercase export keeps its case (`./lite` + `clsx` → `liteClsx`). The main entry
+  always keeps the bare name, so no existing public path moves (#190). A symbol re-exported by a second subpath
+  binds once. A qualified name never takes a name that any entry exports itself (whatever the `exports`-map key
+  order), a namespace alias, a generated module (`*Types`, `*Bindings`, `CommonTypes`, `InstanceTypes`, `HtmlAttrs`,
+  `JsFn`, …) or a compound-static module (`Menu.Item` → `MenuItem` wins, along with its own statics; statics built
+  UNDER a qualified binding are new names too, so they yield the same way and never mint a `…2`). Default exports
+  are reserved under their declaration name. A `typeof` compound static never aliases a qualified binding (it gets
+  its own scope-bound module, as before), so an eviction can't leave an alias pointing at a different component. In
+  any of those cases, and for plain (non-React) classes, non-identifier names and non-ASCII path segments, the old
+  reported `subpath-name-shadowed` skip remains. `--subpaths`-only: without the flag the output is byte-identical.
+  With it, module names that existed before don't move. Newly reachable types (the shadowed exports' props) can,
+  like any upstream addition, re-home or re-suffix a colliding type on a COLD run; a kept `.bindgen-manifest.json`
+  (#190) locks existing type names. On the simulated blend #1664 package all 36 V1 components come back
+  (`DeprecatedButton` … `DeprecatedUpload`) with the same field sets as today's V1 bindings, and the output
+  compiles.
+
 ## [1.4.0-beta.10] — 2026-12-04
 
 ### Fixed

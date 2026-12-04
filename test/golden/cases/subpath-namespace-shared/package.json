@@ -1,0 +1,13 @@
+{
+  "name": "subpath-namespace-shared",
+  "version": "1.0.0",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    },
+    "./accordion": {
+      "types": "./accordion/index.d.ts"
+    }
+  },
+  "//": "#248 regression guard: `.` and `./accordion` BOTH `export * as Accordion` (base-ui's #25 shape). The `./accordion` binding of `Root` must keep its own `@scope(\"Accordion\") = \"Root\"` \u2014 scope refs are per entry, not first-entry-wins (`AccordionRoot` is type-only there, undefined at runtime)."
+}
