@@ -32,8 +32,10 @@ jobs:
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
-          # No `cache: npm` here: a cache written by any other workflow run could be restored into the
-          # job that publishes to npm (zizmor cache-poisoning). Releases are rare; a cold install is fine.
+          # No npm cache here: a cache written by any other workflow run could be restored into the job that
+          # publishes to npm (zizmor cache-poisoning). setup-node >= v5 caches npm AUTOMATICALLY, so it has to
+          # be switched off explicitly. Releases are rare; a cold install is fine.
+          package-manager-cache: false
 
       - name: Ensure npm supports OIDC
         run: npm --version
