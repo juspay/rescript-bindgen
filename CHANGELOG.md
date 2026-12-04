@@ -5,6 +5,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0-beta.10] — 2026-12-04
+
 ### Fixed
 
 - **A package whose tree lacks React types no longer binds zero components.** With `--node-modules
