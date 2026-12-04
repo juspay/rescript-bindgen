@@ -6,6 +6,10 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # Wait a week after a release before proposing it, so a hijacked or yanked version is caught upstream
+    # before it can land here (zizmor dependabot-cooldown).
+    cooldown:
+      default-days: 7
     labels:
       - dependencies
     ignore:
@@ -23,5 +27,9 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # Wait a week after a release before proposing it, so a hijacked or yanked version is caught upstream
+    # before it can land here (zizmor dependabot-cooldown).
+    cooldown:
+      default-days: 7
     labels:
       - ci
