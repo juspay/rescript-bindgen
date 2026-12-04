@@ -5,6 +5,27 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A package whose tree lacks React types no longer binds zero components.** With `--node-modules
+  --no-install`, `React.*` types resolved only if the consumer's tree happened to carry `@types/react`.
+  When it didn't, every forwardRef component widened to `any`, the run emitted 0/0 components, and
+  `--clean` deleted every binding without failing (blend 0.0.39-beta.5 dropped `@types/styled-components`,
+  blend-rescript's only route to `@types/react`). When the package imports `react` and it doesn't resolve
+  to declarations, bindgen now maps `react`/`react/*` to its own pinned `@types/react` and says so on
+  stderr. A tree that has React types is never touched. `@types/react` moves from `devDependencies` to
+  `dependencies` (same exact pin, which still drives `gen:attrs`). A consumer without its own `@types/react`
+  now gets bindgen's pin hoisted into its tree (and lockfile); one with its own keeps it — npm nests bindgen's.
+- **A shifted anonymous member keeps its former-home re-exports** (#190/#232). Inserting a sibling before
+  an anonymous member (blend 0.0.39-beta.5 added `section.separator` before `section.header`) re-mints
+  its identity; #232 lineage adopted the old row's name and home but not its `formerModules`, so the
+  compatibility re-exports were dropped and `removedPublicPaths` did not report it
+  (`DirectoryTypes.directoryDirectoryTokenTypeSectionHeaderConfig`, `…SectionItemListConfig`). Same-file
+  adopted rows now contribute their former homes like the entry's own rows, and every adopted row counts as
+  shipped in the #235 re-home pass (an entry kept only through adoption is never re-homed out of a former
+  home). Cross-file adoptions stay behind the #238 shape gate, now applied to EVERY cross-file row an entry
+  adopted, not only the one `_reclaim` last named (a type moved twice lost the first row's re-exports).
+
 ## [1.4.0-beta.9] — 2026-11-25
 
 ### Added

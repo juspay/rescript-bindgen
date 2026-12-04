@@ -559,11 +559,14 @@ async function main() {
     // moved to; the former home stays a pure compat file. Only when the cycle would actually form, only when
     // nothing shipped lives there, and only to a unique successor; next run the lock pins the new home.
     if (plan) {
-        const isShipped = (e) => (e.publicIds || []).some((id) => priorPublicTypes?.[id]?.name)
+        // An entry that carries a shipped name only through #232 ADOPTION (its own id is new) is shipped too —
+        // re-homing it would move a public path. Same-file adopted rows are the same declaration, so their
+        // homes count as successors like the entry's own rows (cross-file ones stay shape-gated below).
+        const isShipped = (e) => [...(e.publicIds || []), ...(e._adoptedIds || [])].some((id) => priorPublicTypes?.[id]?.name)
         for (let pass = 0; pass < 8; pass++) {
             const finalHome = (e) => plan.finalOf.get(e.home) || e.home
             const successors = new Map() // former home -> modules its shipped identities live in now
-            for (const e of shared.entries) for (const id of e.publicIds || []) {
+            for (const e of shared.entries) for (const id of [...(e.publicIds || []), ...(e._adoptedSameFileIds || [])]) {
                 const row = priorPublicTypes?.[id]
                 if (!row) continue
                 for (const fm of [row.module, ...(row.formerModules || [])]) {
@@ -687,7 +690,11 @@ async function main() {
         for (const e of shared.entries) {
             const newModule = plan.finalOf.get(e.home) || e.home
             const priorHomes = new Set()
-            for (const id of e.publicIds || []) {
+            // #232 lineage: a SAME-FILE adopted dead row (an identity re-minted by a `members[N]` shift) is the
+            // same declaration, so its homes are this entry's prior homes too. Cross-file adoptions (proof-gated
+            // in extract) are folded in below behind the #238 shape gate. Without this, the adopted name survived but
+            // every `FormerHome.<name>` compat re-export of the old row was dropped, unreported.
+            for (const id of [...(e.publicIds || []), ...(e._adoptedSameFileIds || [])]) {
                 const row = priorPublicTypes[id]
                 if (!row) continue
                 if (typeof row.module === 'string') priorHomes.add(row.module)
@@ -711,8 +718,17 @@ async function main() {
             // variant that structurally matches `e` (the same `reclaimable` proof, incl. #232's locked-ref retry).
             // A divergent former home is NOT re-exported; its path is recorded (`reclaimMoveRefused`) so the drop
             // is gateable (#235) — strictly better than the pre-fix SILENT drop.
-            if (e._reclaim && e._reclaim.tombstoneId) {
-                const tomb = priorPublicTypes[e._reclaim.tombstoneId]
+            // Gate EVERY cross-file row this entry took its name from, not just the one `_reclaim` names: `_reclaim`
+            // holds a single tombstone and is overwritten (a second cross-file adoption — a type moved A→B→C — a
+            // #222 counter reclaim, a casing flip), which left the other rows' homes neither re-exported nor
+            // reported. Same-file adoptions were folded in above, ungated (same declaration).
+            const sameFileAdopted = new Set(e._adoptedSameFileIds || [])
+            const crossIds = new Set([
+                ...(e._reclaim && e._reclaim.tombstoneId ? [e._reclaim.tombstoneId] : []),
+                ...(e._adoptedIds || []).filter((id) => !sameFileAdopted.has(id)),
+            ])
+            for (const tombId of crossIds) {
+                const tomb = priorPublicTypes[tombId]
                 if (tomb) {
                     const liveShape = canonLive(e)
                     const names = [...new Set([e.name, ...(e.compatNames || [])].filter(Boolean))]
