@@ -432,7 +432,7 @@ alias (no intersection) keeps the legacy inline form — a spread-only `props` w
 indirection with no dedup win.
 
 `HtmlAttrs.res` is written once per run (manifest-tracked) and models React's hierarchy
-with record type spread, generated from the **exact-pinned `@types/react` devDependency**
+with record type spread, generated from the **exact-pinned `@types/react` dependency**
 (see `src/html-attrs-data.mjs` header for the pin):
 
 ```

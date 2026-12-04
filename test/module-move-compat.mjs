@@ -33,13 +33,16 @@ mkdirSync(join(pkg, 'components', 'right'), { recursive: true })
 // `third` (for #220) adds a Mid type in its OWN home that mutually cycles with Left, so on a warm run
 // where Left/Right are already merged+locked into one home, the SCC grows to {mergedHome, MidTypes} and
 // the largest member is the LOCKED merged home itself — the exact double-suffix trigger.
-function writeSources({ cycle, leftLocalDep = false, third = false }) {
+function writeSources({ cycle, leftLocalDep = false, third = false, tokens = null }) {
     const leftImports = leftLocalDep ? [`export interface NewThing { v: number }`] : [`import { Right } from '../right/types'`]
     const leftFields = ['name: string', leftLocalDep ? 'n?: NewThing' : 'r?: Right']
     // #241: a string-literal union declared in the LEFT home — it moves with Left on the merge, and its
     // constructors must stay reachable through the former home.
     leftImports.push(`export type LeftSize = 'sm' | 'md'`); leftFields.push('size?: LeftSize')
     if (third) { leftImports.push(`import { Mid } from '../mid/types'`); leftFields.push('m?: Mid') }
+    // #232/blend 0.0.39-beta.5: anonymous member types under Left. `tokens: 'shifted'` inserts a sibling BEFORE
+    // `header`, shifting its `members[N]` identity key (blend added `section.separator` before `section.header`).
+    if (tokens) leftFields.push(`tokens?: { ${tokens === 'shifted' ? 'separator?: { height: string; offset: string }; ' : ''}header: { color: string; weight: string }; list: { gap: string } }`)
     writeFileSync(join(pkg, 'components', 'left', 'types.d.ts'),
         leftImports.join('\n') + `\nexport interface Left { ${leftFields.join('; ')} }\n`)
     writeFileSync(join(pkg, 'components', 'right', 'types.d.ts'),
@@ -233,6 +236,34 @@ try {
     assert(!/recovered \d+ former home/.test(warm.stderr),
         'a manifest that already records the home does NOT re-trigger the disk-scan bootstrap (#221 negative)')
     assert(readFileSync(manifestPath, 'utf-8') === snap2, 'idempotent after bootstrap — no churn on the next run (#221)')
+
+    // 10. #232 lineage x #190 former homes (blend 0.0.39-beta.5 `DirectoryTypes.directoryDirectoryTokenType
+    //     SectionHeaderConfig`): an anonymous member type that a cycle merge moved out of LeftTypes keeps its
+    //     `LeftTypes.<name>` compat re-export when upstream inserts a sibling BEFORE it. The insert re-mints its
+    //     identity (`members[N]` shifts); same-file lineage adopts the dead row's NAME and HOME — it must adopt
+    //     the row's former homes too, or the compat re-export (and the public path) silently vanishes.
+    rmSync(out, { recursive: true, force: true })
+    run({ cycle: false, tokens: 'plain' })                    // the member types home in LeftTypes
+    const t1 = run({ cycle: true, tokens: 'plain' }).manifest // the merge moves them; LeftTypes is a former home
+    const header = Object.values(t1.publicTypes).find((v) => /Header/.test(v.name) && (v.formerModules || []).includes('LeftTypes'))
+    const list = Object.values(t1.publicTypes).find((v) => /List/.test(v.name) && (v.formerModules || []).includes('LeftTypes'))
+    assert(header && list, `baseline: anonymous member types moved by the merge record LeftTypes as a former home (${header?.name}, ${list?.name})`)
+    const sum10 = join(root, 'sum10.json')
+    const shifted = run({ cycle: true, tokens: 'shifted', clean: true, extra: ['--json-summary', sum10] })
+    const left10 = readFileSync(join(out, 'LeftTypes.res'), 'utf-8')
+    for (const r of [header, list]) {
+        assert(left10.includes(`type ${r.name} = ${r.module}.${r.name}`),
+            `#232: LeftTypes.${r.name} keeps its compat re-export after a sibling is inserted before it`)
+        const live = Object.values(shifted.manifest.publicTypes).find((v) => v.active !== false && v.name === r.name)
+        assert(live && (live.formerModules || []).includes('LeftTypes'),
+            `#232: the re-minted identity of ${r.name} carries its former home forward in the manifest`)
+    }
+    const s10 = JSON.parse(readFileSync(sum10, 'utf-8'))
+    assert(Array.isArray(s10.removedPublicPaths) && s10.removedPublicPaths.length === 0, '#232: json-summary removedPublicPaths is empty — no path dropped')
+    compileOut('anonymous member shifted under a former home (#232)', `let keep = (h: LeftTypes.${header.name}) => h\n`)
+    const snap10 = readFileSync(manifestPath, 'utf-8')
+    run({ cycle: true, tokens: 'shifted', clean: true })
+    assert(readFileSync(manifestPath, 'utf-8') === snap10, '#232: idempotent — the shifted run re-runs byte-identically')
 
     console.log('\n✅ cycle-forced module-move compatibility invariants hold')
 } finally {

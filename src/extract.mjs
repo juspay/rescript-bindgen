@@ -16,7 +16,8 @@
 // ============================================================================
 
 import ts from 'typescript'
-import { dirname, relative, sep } from 'path'
+import { dirname, join, relative, sep } from 'path'
+import { createRequire } from 'module'
 import { DOM_ELEMENT_BY_LOWER, DOM_PROPS_FIELDS, RESCRIPT_RESERVED } from './stdlib-types.mjs'
 import { TS_NAME_TO_GROUP, chainFields } from './html-attrs.mjs'
 import { label } from './emit.mjs'
@@ -734,7 +735,18 @@ function applyPublicNameRegistry(shared, prior = {}) {
         }
     }
     const adopted = new Map() // live entry -> adopted dead ids
-    const adopt = (e, dead) => { if (!adopted.has(e)) adopted.set(e, []); adopted.get(e).push(dead) }
+    // `e._adoptedIds` / `e._adoptedSameFileIds` expose the adopted dead rows to the CLI. A SAME-FILE adopted
+    // row is the same declaration, so its module/formerModules are prior homes of `e` exactly like its own
+    // locked rows' (blend 0.0.39-beta.5 — a `members[N]` shift adopted the name+home but dropped the
+    // `DirectoryTypes.<name>` re-exports). Same-file-ness is RECORDED here, never inferred later from
+    // `_reclaim`: that holds one tombstone and is overwritten (a second cross-file adoption, a #222 counter
+    // reclaim, a casing flip), so inferring it would let a cross-file row skip the #238 shape gate.
+    const adopt = (e, dead, sameFile) => {
+        if (!adopted.has(e)) adopted.set(e, [])
+        adopted.get(e).push(dead)
+        e._adoptedIds = adopted.get(e)
+        if (sameFile) (e._adoptedSameFileIds || (e._adoptedSameFileIds = [])).push(dead)
+    }
     // #232: extraction-time name -> the name that identity is LOCKED to (proof-side ref spelling); live as adoption grows.
     const byExtracted = new Map()
     for (const e of entries) byExtracted.set(e.name, byExtracted.has(e.name) ? null : e) // ambiguous -> null
@@ -748,14 +760,14 @@ function applyPublicNameRegistry(shared, prior = {}) {
     for (const [dead, m] of adopters) {
         if (m.size !== 1) continue
         const [[e, sameFile]] = m
-        if (sameFile) adopt(e, dead); else pending.push({ e, dead })
+        if (sameFile) adopt(e, dead, true); else pending.push({ e, dead })
     }
     for (let progress = true; progress && pending.length;) {
         progress = false
         for (let i = 0; i < pending.length; i++) {
             const { e, dead } = pending[i], row = priorRows[dead]
             if (!provesSameType(e, row.name, row, shared).ok) continue
-            adopt(e, dead)
+            adopt(e, dead, false)
             e._reclaim = { base: row.name, from: e.name, tombstoneId: dead } // proof-gated: surfaced like a #222 reclaim
             pending.splice(i--, 1); progress = true
         }
@@ -1253,7 +1265,39 @@ function makeProgram(entryFiles, augment = []) {
             else console.error(`[bindgen] --augment: could not resolve "${spec}" from ${entryFile}`)
         }
     }
-    return ts.createProgram(roots, options)
+    const program = ts.createProgram(roots, options)
+    // React types fallback. Component packages type their props through `React.*`; when `react` has no
+    // types in the consumer's tree, every one of those widens to `any` and a forwardRef component yields
+    // ZERO props — so the run silently emits no components and `--clean` deletes every binding. The
+    // scratch install co-installs @types/react (resolve.mjs REACT_TYPE_DEPS); `--node-modules
+    // --no-install` relied on the consumer's tree happening to carry it transitively. blend 0.0.39-beta.5
+    // dropped `@types/styled-components` (its only route to @types/react), so a plain version bump bound
+    // 0/0 components. Fall back to bindgen's own pinned @types/react, ONLY when the package imports
+    // `react` AND it doesn't resolve to declarations — a tree that has React types is never touched.
+    const fallback = reactTypesFallback(program, entryFile, options)
+    if (!fallback) return program
+    console.error(`[bindgen] note: "react" has no type declarations reachable from the package — using bindgen's bundled @types/react@${fallback.version}. Add @types/react to the project to pin your own.`)
+    return ts.createProgram(roots, { ...options, paths: { react: [fallback.index], 'react/*': [join(fallback.dir, '*')] } })
+}
+
+/** Does `program`'s package import `react` without it resolving to declarations? If so, return
+ *  bindgen's own @types/react (a runtime dependency) to map it to; else null. */
+export function reactTypesFallback(program, entryFile, options) {
+    const host = ts.createCompilerHost(options)
+    const r = ts.resolveModuleName('react', entryFile, options, host).resolvedModule
+    if (r && /\.d\.[mc]?ts$/.test(r.resolvedFileName)) return null // the consumer's own React types win
+    const importsReact = program.getSourceFiles().some((sf) => !sf.fileName.includes('/typescript/lib/') &&
+        /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]react(?:\/[^'"]*)?['"]/.test(sf.text))
+    if (!importsReact) return null
+    let pkgJson
+    try { pkgJson = createRequire(import.meta.url).resolve('@types/react/package.json') } catch {
+        console.error('[bindgen] ⚠ "react" has no type declarations and bindgen\'s bundled @types/react is missing — React-typed props will be lost. Install @types/react in the project.')
+        return null
+    }
+    const dir = dirname(pkgJson)
+    let version = '?'
+    try { version = JSON.parse(ts.sys.readFile(pkgJson)).version } catch { /* keep '?' */ }
+    return { dir, index: join(dir, 'index.d.ts'), version }
 }
 
 /**

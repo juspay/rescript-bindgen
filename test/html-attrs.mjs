@@ -1,7 +1,7 @@
 // ============================================================================
 // html-attrs.mjs — invariants for the vendored HTML attribute library.
 //
-// 1. PIN: the data was generated from the exact @types/react devDependency.
+// 1. PIN: the data was generated from the exact @types/react dependency.
 // 2. NO-DUP: no record (canonical or narrowed) ever has two fields with the
 //    same ReScript id across its full spread chain — ReScript record spread
 //    treats duplicates as a COMPILE ERROR, so this is the library's core
@@ -27,10 +27,10 @@ const check = (name, ok, detail = '') => {
     else { console.log(RED(`✗ ${name}${detail ? ' — ' + detail : ''}`)); failed++ }
 }
 
-// 1. pin matches the devDependency (regeneration contract)
+// 1. pin matches the dependency (regeneration contract)
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8'))
-check('pin matches @types/react devDependency', HTML_ATTRS_PIN === `@types/react@${pkg.devDependencies['@types/react']}`,
-    `${HTML_ATTRS_PIN} vs ${pkg.devDependencies['@types/react']}`)
+check('pin matches @types/react dependency', HTML_ATTRS_PIN === `@types/react@${pkg.dependencies['@types/react']}`,
+    `${HTML_ATTRS_PIN} vs ${pkg.dependencies['@types/react']}`)
 
 // 2. structure sanity
 check('hierarchy roots exist', ['ariaAttributes', 'domAttributes', 'htmlAttributes'].every((g) => ATTR_GROUPS[g]))

@@ -16,7 +16,7 @@
   },
   "scripts": {
     "gen": "node src/cli.mjs",
-    "test": "node test/smoke.mjs && node test/public-name-stability.mjs && node test/representation-flip.mjs && node test/module-move-compat.mjs && node test/name-reclaim.mjs && node test/name-reclaim-integration.mjs && node test/cold-start-guard.mjs && node test/dangling-refs.mjs && node test/golden.mjs && node test/html-attrs.mjs",
+    "test": "node test/smoke.mjs && node test/public-name-stability.mjs && node test/representation-flip.mjs && node test/module-move-compat.mjs && node test/name-reclaim.mjs && node test/name-reclaim-integration.mjs && node test/cold-start-guard.mjs && node test/react-types-fallback.mjs && node test/dangling-refs.mjs && node test/golden.mjs && node test/html-attrs.mjs",
     "test:smoke": "node test/smoke.mjs",
     "test:golden": "node test/golden.mjs",
     "test:names": "node test/public-name-stability.mjs",
@@ -30,7 +30,8 @@
     "bench": "node benchmark/run.mjs",
     "bench:update": "node benchmark/run.mjs --update",
     "bench:latest-blend": "node benchmark/run.mjs --latest-blend",
-    "gen:attrs": "node scripts/gen-html-attrs.mjs"
+    "gen:attrs": "node scripts/gen-html-attrs.mjs",
+    "test:react-fallback": "node test/react-types-fallback.mjs"
   },
   "files": [
     "src/",
@@ -69,9 +70,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "typescript": "^6.0.3"
-  },
-  "devDependencies": {
+    "typescript": "^6.0.3",
     "@types/react": "19.2.17"
   }
 }

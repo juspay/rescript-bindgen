@@ -63,5 +63,6 @@ release.
 
 ## Conventions
 
-- ESM, Node ≥ 20, single runtime dep (`typescript`). Match the terse, heavily-commented style of
+- ESM, Node ≥ 20, runtime deps `typescript` + `@types/react` (the React-types
+  fallback for consumer trees without them; same exact pin drives `gen:attrs`). Match the terse, heavily-commented style of
   `src/*.mjs`.
