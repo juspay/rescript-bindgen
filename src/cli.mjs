@@ -22,7 +22,7 @@ import { writeReport } from './report.mjs'
 import { findDanglingRefs } from './validate.mjs'
 import { planHtmlAttrs, HTML_ATTRS_PIN } from './html-attrs.mjs'
 import { RESCRIPT_RESERVED } from './stdlib-types.mjs'
-import { canonLive, parseResBody, reclaimable, rekeyRefs } from './name-reclaim.mjs' // #238: shape-gate a reclaim-move re-export
+import { canonLive, extendsRecord, parseResBody, reclaimable, rekeyRefs } from './name-reclaim.mjs' // #238: shape-gate a reclaim-move re-export
 import { writeFileSync, mkdirSync, existsSync, readFileSync, readdirSync, unlinkSync, renameSync } from 'fs'
 import { join, resolve as pathResolve, basename, dirname, relative } from 'path'
 import { createInterface } from 'readline'
@@ -241,6 +241,8 @@ function scanPriorHomes(dirs, priorFiles) {
     // is never indexed, so a #222 reclaim of it fails with "no prior on-disk body"). #222.
     const codeOf = (s) => { let inStr = false; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '"' && s[i - 1] !== '\\') inStr = !inStr; else if (!inStr && c === '/' && s[i + 1] === '/') return s.slice(0, i) } return s }
     const braceDelta = (s) => { const c = codeOf(s); return (c.match(/[{([]/g) || []).length - (c.match(/[})\]]/g) || []).length }
+    // `type x = M.x`, `type x<'a> = M.x<'a>`, `module X = M.X`, and the #241 form `type x = M.x = | A | B`.
+    const isReexport = (body) => /^(?:type|module)\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*=\s*[A-Z]\w*\.[A-Za-z_]\w*/.test(body)
     const add = (dir, f) => {
         const abs = join(dir, f)
         if (seen.has(abs)) return
@@ -250,12 +252,15 @@ function scanPriorHomes(dirs, priorFiles) {
         try { text = readFileSync(abs, 'utf-8') } catch { return }
         // Walk lines, accumulating each top-level declaration into a block: a block runs from its `decl`
         // line to the next `decl` line or a blank line at brace-depth 0, so a multi-line record/variant is
-        // captured whole. First occurrence of a leaf wins (deterministic, dirs iterate sorted).
+        // captured whole. First definition of a leaf wins (deterministic, dirs iterate sorted).
         let curLeaf = null, curLines = [], depth = 0
         const flush = () => {
             if (curLeaf) {
                 const body = curLines.join('\n').trim()
-                if (!bodies.has(curLeaf)) bodies.set(curLeaf, body) // leaf-keyed, first-wins (#222 reclaim proof)
+                // Leaf-keyed (#222 reclaim proof): the first DEFINITION wins. A former home's compat re-export
+                // (`type x = NewHome.x`) carries no shape, so it only holds the slot until a definition shows up:
+                // a former home sorting before the real one must not hide the body the proof needs.
+                if (!bodies.has(curLeaf) || (isReexport(bodies.get(curLeaf)) && !isReexport(body))) bodies.set(curLeaf, body)
                 // Per-home body (#238): a leaf's declaration in THIS specific module, so a former-home re-export
                 // can be gated on that home's OWN past shape (not just the first-sorted body `bodies` returns).
                 if (!bodiesByHome.has(module)) bodiesByHome.set(module, new Map())
@@ -735,7 +740,9 @@ async function main() {
             for (const tombId of crossIds) {
                 const tomb = priorPublicTypes[tombId]
                 if (tomb) {
-                    const liveShape = canonLive(e)
+                    const liveShape = canonLive(e, shared)
+                    const additive = (e._adoptedAdditiveIds || []).includes(tombId)
+                    const keeps = (old, live) => reclaimable(old, live) || (additive && extendsRecord(old, live))
                     const names = [...new Set([e.name, ...(e.compatNames || [])].filter(Boolean))]
                     // Every historical name the re-export would cover is gated (not just the canonical leaf): a
                     // former home that declared a divergent body under ANY of e's names must not be re-pointed.
@@ -745,7 +752,7 @@ async function main() {
                         for (const nm of names) {
                             const old = parseResBody(home.get(nm) ?? '')
                             if (!old) continue                 // name absent here, or a re-export/abstract alias — not a divergent shape
-                            if (!(liveShape && (reclaimable(old, liveShape) || reclaimable(old, rekeyRefs(liveShape, shared._lockedRefName))))) return false
+                            if (!(liveShape && (keeps(old, liveShape) || keeps(old, rekeyRefs(liveShape, shared._lockedRefName))))) return false
                         }
                         return true
                     }

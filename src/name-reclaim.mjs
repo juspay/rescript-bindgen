@@ -62,8 +62,8 @@ function normRef(qualified) {
 /** Canonicalise a live IR type node → token string. `flagged`-ness is reported separately by the caller
  *  (an opaque/review/unknown field IS the flagged placeholder). Unknown kinds → `?`, which the predicate
  *  treats as UNPROVABLE and refuses (never a match — not even `?`==`?`, nor `array<?>`==`array<?>`). */
-const wrapIR = (name, of) => { const c = canonTypeIR(of); return c === '?' ? '?' : name + '<' + c + '>' }
-export function canonTypeIR(t) {
+const wrapIR = (name, of, shared) => { const c = canonTypeIR(of, shared); return c === '?' ? '?' : name + '<' + c + '>' }
+export function canonTypeIR(t, shared) {
     if (!t || typeof t !== 'object') return '?'
     switch (t.kind) {
         case 'string': case 'unit': return t.kind
@@ -84,15 +84,18 @@ export function canonTypeIR(t) {
         // The heuristic is deterministic per field name, so a same-named field resolves identically across
         // versions — this masks nothing real, it just avoids a spurious int/float false-refusal.
         case 'number': return 'num'
-        case 'typeRef': return 'ref:' + normRef(t.to || (t.key || '').split(/[|:]/).pop() || '?')
+        // `t.to` is the target's name when the ref was built; an anonymous target (`__type7`) is renamed later, so
+        // read the entry's current name through its key.
+        case 'typeRef': if (t.key && shared?.byKey?.get(t.key)?.name) return 'ref:' + normRef(shared.byKey.get(t.key).name)
+            return 'ref:' + normRef(t.to || (t.key || '').split(/[|:]/).pop() || '?')
         case 'classRef': return 'ref:' + normRef((t.home ? t.home + '.' : '') + (t.to || '?'))
         // A wrapper around an UNPROVABLE inner type is itself unprovable: propagate `?` up so the
         // top-level `?` block refuses (else `array<?>`==`array<?>` would match two different inner types).
-        case 'array': return wrapIR('array', t.of)
-        case 'option': return wrapIR('option', t.of)
-        case 'nullable': return wrapIR('null', t.of)
-        case 'dict': return wrapIR('dict', t.of)
-        case 'promise': return wrapIR('promise', t.of)
+        case 'array': return wrapIR('array', t.of, shared)
+        case 'option': return wrapIR('option', t.of, shared)
+        case 'nullable': return wrapIR('null', t.of, shared)
+        case 'dict': return wrapIR('dict', t.of, shared)
+        case 'promise': return wrapIR('promise', t.of, shared)
         // opaque / review / unknown / any all EMIT the `string` placeholder — the degraded shape.
         case 'opaque': case 'review': case 'unknown': case 'any': return 'placeholder'
         default: return '?'
@@ -205,7 +208,8 @@ function braceInner(s) {
  *  `{ ...bag }` can never structurally equal a real field record). */
 function parseRecordFields(inner) {
     const fields = [], spreads = []
-    for (const rawLine of String(inner).split('\n')) {
+    // `rescript format` puts a long field's `@as("…")` on its own line; keep it with the field it belongs to.
+    for (const rawLine of String(inner).replace(/(@as\("(?:[^"\\]|\\.)*"\))[ \t]*\n\s*/g, '$1 ').split('\n')) {
         const flagged = FLAG_RE.test(rawLine)
         const codeLine = stripLineComment(rawLine).replace(/\/\*[\s\S]*?\*\//g, '')
         for (const seg of splitTopLevel(codeLine)) {
@@ -237,9 +241,13 @@ function splitTopLevel(s, sep = ',') {
 function parseField(raw, flagged) {
     const s = String(raw).trim().replace(/,\s*$/, '')
     if (!s) return null
-    const m = /^(?:@as\([^)]*\)\s*)?([A-Za-z_][\w]*)(\?)?\s*:\s*(.+)$/.exec(s)
+    // The live side carries the JS key, so a renamed field compares by its `@as` (`@as("&:hover") __hover`).
+    const m = /^(?:@as\("((?:[^"\\]|\\.)*)"\)\s*)?([A-Za-z_][\w]*)(\?)?\s*:\s*(.+)$/.exec(s)
     if (!m) return null
-    return { name: m[1], optional: !!m[2], type: canonTypeText(m[3]), flagged: !!flagged }
+    const field = { name: m[2], optional: !!m[3], type: canonTypeText(m[4]), flagged: !!flagged }
+    if (m[1] === undefined) return field
+    // An escape JSON doesn't know (`\x41`, never written by bindgen) leaves the key unknown: unprovable, not a crash.
+    try { return { ...field, name: JSON.parse(`"${m[1]}"`) } } catch { return { ...field, type: '?' } }
 }
 
 function parseArm(raw) {
@@ -258,17 +266,17 @@ function parseArm(raw) {
 // ---- the predicate ---------------------------------------------------------------------------------
 
 /** Canonicalise a live IR entry → `{ kind, members?|fields? }`, mirroring `parseResBody`. */
-export function canonLive(e) {
+export function canonLive(e, shared) {
     if (!e || typeof e !== 'object') return null
     if (e.kind === 'record') {
         return {
             kind: 'record',
             spread: '', // a live shared record we might reclaim is a real field record, not a `{...bag}`
-            fields: (e.fields || []).map((f) => ({ name: f.name, optional: !!f.optional, type: canonTypeIR(f.type), flagged: isPlaceholderIR(f.type) })),
+            fields: (e.fields || []).map((f) => ({ name: f.name, optional: !!f.optional, type: canonTypeIR(f.type, shared), flagged: isPlaceholderIR(f.type) })),
         }
     }
     if (e.members) {
-        return { kind: 'variant', members: e.members.map((m) => ({ as: m.as !== undefined ? String(m.as) : undefined, ctor: m.ctor, type: m.type ? canonTypeIR(m.type) : undefined })) }
+        return { kind: 'variant', members: e.members.map((m) => ({ as: m.as !== undefined ? String(m.as) : undefined, ctor: m.ctor, type: m.type ? canonTypeIR(m.type, shared) : undefined })) }
     }
     return null
 }
@@ -298,12 +306,24 @@ function typeMatches(oldF, newF) {
     // we can positively model and equate both sides.
     if (oldF.type === '?' || newF.type === '?') return false
     if (oldF.type === newF.type) return true
+    // Both sides degraded: each is emitted as `string`, so the ReScript type is the same.
+    if (oldF.type === 'string' && oldF.flagged && newF.type === 'placeholder') return true
     // The ONLY tolerated asymmetry: old side was a flagged degraded placeholder (`string`+⚪/🔍/broken, or
     // an opaque), new side is now a structured type. A `string`/`placeholder` on the NEW side is not
     // "structured" and never satisfies it.
     const oldIsDegradedPlaceholder = oldF.type === 'placeholder' || (oldF.type === 'string' && oldF.flagged)
     const newIsStructured = newF.type !== 'placeholder' && newF.type !== 'string'
     return oldIsDegradedPlaceholder && newIsStructured
+}
+
+/** Is `live` the record `old` plus one or more OPTIONAL fields? Code written against `old` still compiles against
+ *  it, but it is not a proof of identity: only for an identity already known to hold the same public position. */
+export function extendsRecord(old, live) {
+    if (!old || !live || old.kind !== 'record' || live.kind !== 'record') return false
+    const known = new Set((old.fields || []).map((f) => f.name))
+    const added = (live.fields || []).filter((f) => !known.has(f.name))
+    return known.size > 0 && added.length > 0 && added.every((f) => f.optional) &&
+        reclaimable(old, { ...live, fields: live.fields.filter((f) => known.has(f.name)) })
 }
 
 /**
