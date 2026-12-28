@@ -5,6 +5,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0-beta.12] — 2026-12-28
+
 ### Fixed
 
 - **A type that moves file keeps its name even when a former home already re-exports it.** The proof that a moved type
