@@ -21,7 +21,7 @@ import { createRequire } from 'module'
 import { DOM_ELEMENT_BY_LOWER, DOM_PROPS_FIELDS, RESCRIPT_RESERVED } from './stdlib-types.mjs'
 import { TS_NAME_TO_GROUP, chainFields } from './html-attrs.mjs'
 import { label } from './emit.mjs'
-import { splitCounter, parseResBody, canonLive, reclaimable, rekeyRefs } from './name-reclaim.mjs'
+import { splitCounter, parseResBody, canonLive, extendsRecord, reclaimable, rekeyRefs } from './name-reclaim.mjs'
 
 /** Map a TS DOM element name to the exact built-in Dom type, e.g.
  *  `HTMLDivElement` -> `Dom.htmlDivElement`; falls back to `Dom.element`. */
@@ -647,7 +647,7 @@ function findTombstone(base, scopePrefix, priorRows, liveIds) {
  *  record the outcome. `from` is the name `e` would otherwise carry (`<base>N` for a locked counter, or
  *  `base` itself for a new identity). */
 function provesSameType(e, base, row, shared) {
-    const live = canonLive(e)
+    const live = canonLive(e, shared)
     const body = shared.priorBodies && shared.priorBodies.get(base)
     const old = body ? parseResBody(body) : null
     // Fast-accept when both carry a recorded structural signature and they're equal (exact-shape identity);
@@ -656,7 +656,8 @@ function provesSameType(e, base, row, shared) {
     // #232: retry with live refs spelled by their target's LOCKED name — the spelling last run's disk body used
     // for that same identity (a target can now extract under a new name kept as an additive alias).
     const proved = (lv) => old && lv && reclaimable(old, lv)
-    return { ok: !!(sigMatch || proved(live) || proved(rekeyRefs(live, shared._lockedRefName))), old, body }
+    const locked = rekeyRefs(live, shared._lockedRefName)
+    return { ok: !!(sigMatch || proved(live) || proved(locked)), extended: extendsRecord(old, live) || extendsRecord(old, locked), old, body }
 }
 function proveReclaim(e, base, from, tomb, shared) {
     const { ok, old, body } = provesSameType(e, base, tomb.row, shared)
@@ -766,8 +767,14 @@ function applyPublicNameRegistry(shared, prior = {}) {
         progress = false
         for (let i = 0; i < pending.length; i++) {
             const { e, dead } = pending[i], row = priorRows[dead]
-            if (!provesSameType(e, row.name, row, shared).ok) continue
+            const { ok, extended } = provesSameType(e, row.name, row, shared)
+            // The same public path (`path:ThemeProvider.componentTokens`), live LAST run, that moved file and only
+            // gained optional fields: an additive change, exactly as if the file had not moved. A row already dead
+            // before this run, a named type, or any other change still needs the full proof.
+            const additive = extended && row.active !== false && splitId(dead).tail.startsWith('path:')
+            if (!ok && !additive) continue
             adopt(e, dead, false)
+            if (!ok) (e._adoptedAdditiveIds || (e._adoptedAdditiveIds = [])).push(dead) // the CLI's #238 gate applies the same rule
             e._reclaim = { base: row.name, from: e.name, tombstoneId: dead } // proof-gated: surfaced like a #222 reclaim
             pending.splice(i--, 1); progress = true
         }

@@ -193,6 +193,14 @@ home-module heuristics, and record-vs-variant decisions. On every later run:
   `reactElement` → `React.element`, `style`, `date`, `domElement`, verbatim `raw`), and on a mismatch retries
   with each live ref spelled by its target's **locked** name — the spelling the prior body used for that same
   identity (#232).
+- the prior body the proof reads is the leaf's **definition**. A former home's compat re-export
+  (`type step = NewHome.step`) carries no shape, so it is used only when no module defines the leaf. Fields
+  compare by **JS key** (`@as("&:hover") __hover` is `&:hover`), refs by their target's **final** name (not the
+  temporary `__type7`), and a flagged `string` placeholder on both sides matches.
+- **additive move**: an **anonymous** type (`path:…` identity) that moved file and only gained **optional**
+  fields also keeps its name, if its row was `active` in the previous manifest. This is the one move adopted
+  without the full proof: the public path is the same, and code written against the old record still compiles.
+  A new required field, a removed or retyped field, or a named type gets the `N` suffix as above.
 
 If two **genuinely-distinct** types still collapse onto one source anchor+projection — the anchor
 couldn't separate them, as with blend's `DeepPartial<ComponentTokenType>` mapping `SEARCH_INPUT`'s and

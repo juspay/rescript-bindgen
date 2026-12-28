@@ -289,6 +289,71 @@ try {
     assert(!/reclaimed \d+ clean type name/.test(gen(M)) && readFileSync(join(M, 'out', '.bindgen-manifest.json'), 'utf-8') === snapM,
         '#232: the move reclaim is idempotent — a re-run neither re-fires nor churns')
 
+    // Same move, but the type ALREADY has a former home whose compat re-export sorts before the real module
+    // (blend 0.0.39: `ContextSharedTypes.x = HighchartsSharedSharedTypes.x`). The alias has no shape, so it
+    // must not be taken as the prior body: that refused the proof and minted `step2` (~650 names in blend).
+    const AS = join(root, 'alias-shadow'); setup(AS)
+    stepper(AS, STEP_V1); gen(AS)
+    {
+        const p = join(AS, 'out', '.bindgen-manifest.json'); const m = JSON.parse(readFileSync(p, 'utf-8'))
+        for (const r of Object.values(m.publicTypes)) if (r.name === 'step' || r.name === 'stepStatus') r.formerModules = ['AaTypes']
+        writeFileSync(p, JSON.stringify(m, null, 2) + '\n')
+    }
+    gen(AS)
+    const aaRes = () => readFileSync(join(AS, 'out', 'AaTypes.res'), 'utf-8')
+    assert(/^type step = PkgTypes\.step$/m.test(aaRes()), 'alias-shadow: setup has a former home that sorts before the real one')
+    stepper(AS, stepV2('id: string; title: string; status?: StepStatus'))
+    gen(AS, ['--json-summary', join(AS, 'out', 'sum.json')])
+    assert(/^type step = \{/m.test(pkgRes(AS)) && !/step2|stepStatus2/.test(pkgRes(AS)), 'alias-shadow: a moved type keeps its clean name when a former home aliases it')
+    assert(/^type step = PkgTypes\.step$/m.test(aaRes()) && /^type stepStatus = PkgTypes\.stepStatus/m.test(aaRes()), 'alias-shadow: the former-home paths still resolve after the move')
+    assert(JSON.parse(readFileSync(join(AS, 'out', 'sum.json'), 'utf-8')).nameReclaims.refused.length === 0, 'alias-shadow: no reclaim is refused')
+    compileOut(AS, 'alias-shadow move')
+
+    // A moved anonymous record with JS keys that ReScript must rename (`&:hover`, `2xl`, `switch`) is the same
+    // shape: the proof compares the `@as` key, not the ReScript label.
+    const cfg = (inner) => `export type Config = { inner: { ${inner} } }\n`
+    const useCfg = (from) => `import { Config } from '${from}'\nexport declare const View: (props: { config?: Config }) => { __brand: "el" }\n`
+    const PM = join(root, 'path-move'); setup(PM)
+    const keys = "'&:hover': { color: string }; '2xl'?: string; switch: string; TopContainer: string"
+    stepper(PM, { 'a.d.ts': cfg(keys), 'index.d.ts': useCfg('./a') }); gen(PM)
+    const names = () => Object.values(manifestOf(PM).publicTypes).filter((r) => r.active).map((r) => r.module + '.' + r.name).sort().join()
+    const before = names()
+    assert(/@as\("&:hover"\)/.test(pkgRes(PM)), 'path-move: setup emits a renamed field')
+    rmSync(join(PM, 'pkg', 'a.d.ts')); stepper(PM, { 'b.d.ts': cfg(keys), 'index.d.ts': useCfg('./b') }); gen(PM)
+    assert(names() === before, 'path-move: every public name is unchanged after the file move')
+    compileOut(PM, 'path identity file move')
+
+    // Moved AND gained an optional field (blend's `componentTokens` + `DRAWERV2`): additive, keeps the name. The
+    // field with a long key also covers `@as` on its own line once the output is formatted.
+    const PA = join(root, 'path-move-additive'); setup(PA)
+    stepper(PA, { 'a.d.ts': cfg("'no-container': string; gap: string"), 'index.d.ts': useCfg('./a') }); gen(PA)
+    const addName = Object.values(manifestOf(PA).publicTypes).find((r) => /inner/i.test(r.name)).name
+    writeFileSync(join(PA, 'out', 'PkgTypes.res'), pkgRes(PA).replace('@as("no-container") ', '@as("no-container")\n  '))
+    rmSync(join(PA, 'pkg', 'a.d.ts')); stepper(PA, { 'b.d.ts': cfg("'no-container': string; gap: string; extra?: string"), 'index.d.ts': useCfg('./b') }); gen(PA)
+    assert(new RegExp(`^type ${addName} = \\{`, 'm').test(pkgRes(PA)) && /extra\?: string/.test(pkgRes(PA)), 'path-move: a moved path that only gained an optional field keeps its name')
+    compileOut(PA, 'additive path move')
+    // … but a new REQUIRED field breaks existing constructors, so it is not additive.
+    rmSync(join(PA, 'pkg', 'b.d.ts')); stepper(PA, { 'c.d.ts': cfg("'no-container': string; gap: string; extra?: string; must: string"), 'index.d.ts': useCfg('./c') }); gen(PA)
+    assert(!new RegExp(`^type ${addName} = \\{`, 'm').test(pkgRes(PA)), 'path-move: a new required field still takes a new name')
+
+    // The same position with a shape that positively differs is a different type: suffixed and reported.
+    const PC = join(root, 'path-move-changed'); setup(PC)
+    stepper(PC, { 'a.d.ts': cfg('x: string; label: string'), 'index.d.ts': useCfg('./a') }); gen(PC)
+    const innerName = Object.values(manifestOf(PC).publicTypes).find((r) => /inner/i.test(r.name)).name
+    rmSync(join(PC, 'pkg', 'a.d.ts')); stepper(PC, { 'b.d.ts': cfg('y: number; when: boolean'), 'index.d.ts': useCfg('./b') })
+    gen(PC, ['--json-summary', join(PC, 'out', 'sum.json')])
+    assert(!new RegExp(`^type ${innerName} =`, 'm').test(pkgRes(PC)), 'path-move: a moved path with a different shape does not take the old name')
+    assert(JSON.parse(readFileSync(join(PC, 'out', 'sum.json'), 'utf-8')).nameReclaims.refused.some((r) => r.base === innerName), 'path-move: that refusal is reported')
+
+    // A type deleted in an earlier run is not the same position coming back.
+    const PG = join(root, 'path-gap'); setup(PG)
+    const cb = (arg) => cfg(`run: (a: ${arg}, b: { x: number }) => string; gap: string`)
+    stepper(PG, { 'a.d.ts': cb('string'), 'index.d.ts': useCfg('./a') }); gen(PG)
+    const gapName = Object.values(manifestOf(PG).publicTypes).find((r) => /inner$|innerConfig$/i.test(r.name)).name
+    rmSync(join(PG, 'pkg', 'a.d.ts')); stepper(PG, { 'index.d.ts': 'export declare const View: (props: { other?: string }) => { __brand: "el" }\n' }); gen(PG)
+    stepper(PG, { 'b.d.ts': cb('number'), 'index.d.ts': useCfg('./b') }); gen(PG)
+    assert(!new RegExp(`^type ${gapName} =`, 'm').test(pkgRes(PG)), 'path-move: a type deleted in an earlier run does not pass its name to a different newcomer')
+
     // Anonymous member: inserting a sibling shifts `members[N]` in the identity key of `inputContainer`'s type
     // AND of its nested `fontSize` type, which the new `passwordToggle.iconSize` (same shape, encountered first)
     // now dedups with under a NEW extraction name. Same file, same path → LINEAGE adoption keeps every old name

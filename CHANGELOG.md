@@ -5,6 +5,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A type that moves file keeps its name even when a former home already re-exports it.** The proof that a moved type
+  is unchanged reads its previous body from disk. A compat re-export (`type x = NewHome.x`) in a module sorting before
+  the real one was taken as that body, so the proof was refused and the type got a `…2` name. Blend #1932 moved its
+  component-token types to a new file and would have lost about 650 public names this way.
+- **The same proof no longer fails on unchanged types with renamed fields or anonymous members.** It compared a field's
+  JS key with its ReScript label (`&:hover` with `__hover`), and a reference's temporary name (`__type7`) with the
+  final one. It also missed an `@as` that the formatter put on its own line, and treated a field that is an
+  unresolved `string` placeholder on both sides as a difference.
+- **An anonymous type that moves file and only gains optional fields keeps its name.** Its public path must have been
+  live in the previous run. Any other change still gets a `…2` name and is reported.
+
 ## [1.4.0-beta.11] — 2026-12-04
 
 ### Fixed
