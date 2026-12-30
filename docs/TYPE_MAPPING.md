@@ -245,6 +245,16 @@ merged home is then pinned by the manifest lock so it never churns again. Every 
 path keeps resolving. Prior homes accumulate in each row's `formerModules`. Executable contract:
 [`test/module-move-compat.mjs`](../test/module-move-compat.mjs).
 
+**Concrete former-home type equations (#241).** Plain enums repeat their final constructors. Records,
+`@unboxed` variants and `@tag` variants use a type equation with a spread of the canonical type,
+e.g. `type t = NewTypes.t = {...NewTypes.t}` or `@unboxed type u = NewTypes.u = | ...NewTypes.u`.
+This preserves nominal identity, field/constructor access and runtime attributes without duplicating the
+canonical declaration. If a new concrete equation would introduce a colliding label or constructor, or
+inherited record labels cannot be checked against another record, retain the abstract compatibility alias.
+Generic payload variants also retain abstract aliases because ReScript 12 does not allow
+type parameters in variant spreads; generic record spreads remain supported.
+Existing enum and module aliases and the module-cycle guard retain their behavior.
+
 The `+ SharedTypes` naming strips an **existing** `SharedTypes` suffix before re-appending, so when the
 locked merged home is itself the largest member of a later, grown SCC it stays `HighchartsSharedTypes`
 rather than compounding to `HighchartsSharedSharedTypes` (the #35 rule applied to its own prior output
