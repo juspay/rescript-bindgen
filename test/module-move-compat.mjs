@@ -33,13 +33,16 @@ mkdirSync(join(pkg, 'components', 'right'), { recursive: true })
 // `third` (for #220) adds a Mid type in its OWN home that mutually cycles with Left, so on a warm run
 // where Left/Right are already merged+locked into one home, the SCC grows to {mergedHome, MidTypes} and
 // the largest member is the LOCKED merged home itself — the exact double-suffix trigger.
-function writeSources({ cycle, leftLocalDep = false, third = false, tokens = null }) {
+function writeSources({ cycle, leftLocalDep = false, third = false, tokens = null, revived = false }) {
     const leftImports = leftLocalDep ? [`export interface NewThing { v: number }`] : [`import { Right } from '../right/types'`]
     const leftFields = ['name: string', leftLocalDep ? 'n?: NewThing' : 'r?: Right']
     // #241: a string-literal union declared in the LEFT home — it moves with Left on the merge, and its
     // constructors must stay reachable through the former home.
     leftImports.push(`export type LeftSize = 'sm' | 'md'`); leftFields.push('size?: LeftSize')
+    leftImports.push(`export interface LeftPayload { payload: boolean }`, `export type LeftValue = string | LeftPayload`); leftFields.push('value?: LeftValue')
+    leftImports.push(`export type LeftChoice = { 'kind){{': 'a'; value: string } | { 'kind){{': 'b'; count: number }`); leftFields.push('choice?: LeftChoice')
     if (third) { leftImports.push(`import { Mid } from '../mid/types'`); leftFields.push('m?: Mid') }
+    if (revived) leftImports.push(`export interface Fresh { name: number; own: boolean }`, `export type FreshChoice = { kind: 'a'; n: number } | { kind: 'c'; title: string }`)
     // #232/blend 0.0.39-beta.5: anonymous member types under Left. `tokens: 'shifted'` inserts a sibling BEFORE
     // `header`, shifting its `members[N]` identity key (blend added `section.separator` before `section.header`).
     if (tokens) leftFields.push(`tokens?: { ${tokens === 'shifted' ? 'separator?: { height: string; offset: string }; ' : ''}header: { color: string; weight: string }; list: { gap: string } }`)
@@ -57,8 +60,9 @@ function writeSources({ cycle, leftLocalDep = false, third = false, tokens = nul
     writeFileSync(join(pkg, 'index.d.ts'),
         `import { Left } from './components/left/types'\nimport { Right } from './components/right/types'\n` +
         (third ? `import { Mid } from './components/mid/types'\n` : '') +
+        (revived ? `import { Fresh, FreshChoice } from './components/left/types'\n` : '') +
         `type JsxElement = { __brand: 'element' }\n` +
-        `export declare const View: (props: { left?: Left; right?: Right${third ? '; mid?: Mid' : ''} }) => JsxElement\n`)
+        `export declare const View: (props: { left?: Left; right?: Right${third ? '; mid?: Mid' : ''}${revived ? '; fresh?: Fresh; freshChoice?: FreshChoice' : ''} }) => JsxElement\n`)
 }
 
 function run(shape) {
@@ -82,7 +86,7 @@ const rowOf = (m, sourceName) => {
     return found
 }
 
-function compileOut(label, consumer) {
+function compileOut(label, consumer, runtimeCheck) {
     if (!CAN_COMPILE) { console.log(`• compile skipped (${label}): test/sandbox deps not installed`); return }
     const src = join(SANDBOX, 'src')
     for (const f of existsSync(src) ? readdirSync(src) : []) if (/\.res(\.mjs)?$/.test(f)) rmSync(join(src, f))
@@ -90,8 +94,10 @@ function compileOut(label, consumer) {
     for (const f of readdirSync(out)) if (f.endsWith('.res')) writeFileSync(join(src, f), readFileSync(join(out, f)))
     if (consumer) writeFileSync(join(src, 'Consumer241.res'), consumer)
     const r = spawnSync(join(SANDBOX, 'node_modules', '.bin', 'rescript'), ['build'], { cwd: SANDBOX, encoding: 'utf-8' })
+    const runtime = r.status === 0 && runtimeCheck ? spawnSync('node', ['--input-type=module', '-e', runtimeCheck], { cwd: SANDBOX, encoding: 'utf-8' }) : null
     for (const f of readdirSync(src)) if (/\.res(\.mjs)?$/.test(f)) rmSync(join(src, f))
     assert(r.status === 0, `output compiles after ${label}\n${r.status !== 0 ? (r.stdout || '') + (r.stderr || '') : ''}`)
+    if (runtime) assert(runtime.status === 0, `runtime values preserved after ${label}\n${runtime.status !== 0 ? (runtime.stdout || '') + (runtime.stderr || '') : ''}`)
 }
 
 try {
@@ -118,7 +124,7 @@ try {
         'the prior home files are NOT deleted — they survive as compatibility modules')
     assert(readFileSync(join(out, 'LeftTypes.res'), 'utf-8').includes(`type left = ${merged}.left`),
         'the former home re-exports the moved type (LeftTypes.left keeps resolving)')
-    assert(readFileSync(join(out, 'LeftTypes.res'), 'utf-8').includes(`type legacyLeft = ${merged}.legacyLeft`),
+    assert(readFileSync(join(out, 'LeftTypes.res'), 'utf-8').includes(`type legacyLeft = ${merged}.left = {...${merged}.left}`),
         'the former home also re-exports the historical alias (LeftTypes.legacyLeft keeps resolving)')
     assert(readFileSync(join(out, 'RightTypes.res'), 'utf-8').includes(`type right = ${merged}.right`),
         'the former home re-exports the moved type (RightTypes.right keeps resolving)')
@@ -126,7 +132,14 @@ try {
     // type equation against the former home both still compile (an abstract alias allowed neither).
     assert(readFileSync(join(out, 'LeftTypes.res'), 'utf-8').includes(`type leftSize = ${merged}.leftSize =\n  | @as("sm") Sm\n  | @as("md") Md`),
         '#241: the former home re-exports a moved enum with its constructors')
-    compileOut('cycle forms', `let viaFormerHome = LeftTypes.Sm\nlet typed: ${merged}.leftSize = viaFormerHome\ntype mine = LeftTypes.leftSize = | @as("sm") Sm | @as("md") Md\nlet own: mine = typed\n`)
+    const former = readFileSync(join(out, 'LeftTypes.res'), 'utf-8')
+    assert(former.includes(`type left = ${merged}.left = {...${merged}.left}`),
+        '#241: the former home preserves a moved record’s field labels and type equation')
+    assert(former.includes(`@unboxed type stringOrLeftPayload = ${merged}.stringOrLeftPayload = | ...${merged}.stringOrLeftPayload`),
+        '#241: the former home preserves an unboxed variant’s constructors')
+    assert(former.includes(`@tag("kind){{") type leftChoice = ${merged}.leftChoice = | ...${merged}.leftChoice`),
+        '#241: the former home preserves a tagged variant’s constructors')
+    compileOut('cycle forms', `let viaFormerHome = LeftTypes.Sm\nlet typed: ${merged}.leftSize = viaFormerHome\ntype mine = LeftTypes.leftSize = | @as("sm") Sm | @as("md") Md\nlet own: mine = typed\nlet oldRecord: ${merged}.left = {LeftTypes.name: "x"}\nlet oldValue: ${merged}.stringOrLeftPayload = LeftTypes.Str("x")\nlet oldChoice: ${merged}.leftChoice = LeftTypes.A({value: "x"})\ntype recordAgain = LeftTypes.left = {...LeftTypes.left}\nlet oldAlias: LeftTypes.legacyLeft = oldRecord\n`, `import assert from 'node:assert/strict'; import { oldRecord, oldValue, oldChoice } from './src/Consumer241.res.mjs'; assert.deepEqual(oldRecord, { name: 'x' }); assert.equal(oldValue, 'x'); assert.deepEqual(oldChoice, { 'kind){{': 'a', value: 'x' });`)
 
     // 3. Idempotent: a re-run with the cycle still present changes nothing.
     const snap = readFileSync(manifestPath, 'utf-8')
@@ -152,7 +165,7 @@ try {
     assert(/homed 1 new type\(s\) into \S+ instead of reviving former home LeftTypes/.test(res.stderr), '#235: the re-home is surfaced on stderr')
     assert(rowOf(res.manifest, 'newThing').module === merged, `#235: the newcomer is homed into the merged module (${merged})`)
     const leftFile = readFileSync(join(out, 'LeftTypes.res'), 'utf-8')
-    assert(leftFile.includes(`type left = ${merged}.left`) && leftFile.includes(`type legacyLeft = ${merged}.legacyLeft`) && !/type newThing = \{/.test(leftFile),
+    assert(leftFile.includes(`type left = ${merged}.left`) && leftFile.includes(`type legacyLeft = ${merged}.left = {...${merged}.left}`) && !/type newThing = \{/.test(leftFile),
         '#235: the former home stays a pure compat file — LeftTypes.left / legacyLeft keep resolving')
     const s5 = JSON.parse(readFileSync(sum5, 'utf-8'))
     assert(Array.isArray(s5.removedPublicPaths) && s5.removedPublicPaths.length === 0 && s5.formerHomeRehomes.length === 1,
@@ -264,6 +277,37 @@ try {
     const snap10 = readFileSync(manifestPath, 'utf-8')
     run({ cycle: true, tokens: 'shifted', clean: true })
     assert(readFileSync(manifestPath, 'utf-8') === snap10, '#232: idempotent — the shifted run re-runs byte-identically')
+
+    // #241: reviving an old home with independently referenced types must not hide their labels
+    // or constructors behind a compatibility equation for a different identity.
+    rmSync(out, { recursive: true, force: true })
+    run({ cycle: false })
+    const moved11 = run({ cycle: true }).manifest
+    const merged11 = rowOf(moved11, 'left').module
+    const revived11 = run({ cycle: true, revived: true }).manifest
+    assert(rowOf(revived11, 'fresh').module === 'LeftTypes' && rowOf(revived11, 'freshChoice').module === 'LeftTypes',
+        '#241: an independent new record and tagged variant revive the old home')
+    const old11 = readFileSync(join(out, 'LeftTypes.res'), 'utf8')
+    assert(old11.includes(`type left = ${merged11}.left\n`) && !old11.includes(`type left = ${merged11}.left =`),
+        '#241: colliding record labels retain the old abstract alias')
+    assert(old11.includes(`type leftChoice = ${merged11}.leftChoice\n`) && !old11.includes(`type leftChoice = ${merged11}.leftChoice =`),
+        '#241: a colliding tagged constructor retains the old abstract alias')
+    compileOut('live former home protects labels and constructors', `let live: LeftTypes.fresh = {LeftTypes.name: 1.0, own: true}\nlet choice: LeftTypes.freshChoice = LeftTypes.A({n: 2.0})\nlet old = (x: LeftTypes.left): ${merged11}.left => x\n`)
+
+    // Two moved identities in distinct live homes may share one historical compatibility file.
+    // Neither side may silently acquire an ambiguous record label or tagged-variant constructor.
+    for (const row of Object.values(revived11.publicTypes)) {
+        if (['left', 'right', 'leftChoice', 'freshChoice'].includes(row.name)) row.formerModules = [...(row.formerModules || []), 'ArchivedTypes']
+    }
+    writeFileSync(manifestPath, JSON.stringify(revived11, null, 2) + '\n')
+    const archived = run({ cycle: true, revived: true }).manifest
+    const archiveFile = readFileSync(join(out, 'ArchivedTypes.res'), 'utf8')
+    for (const name of ['left', 'right', 'leftChoice', 'freshChoice']) {
+        const home = rowOf(archived, name).module
+        assert(archiveFile.includes(`type ${name} = ${home}.${name}\n`) && !archiveFile.includes(`type ${name} = ${home}.${name} =`),
+            `#241: ambiguous archived ${name} remains an abstract alias`)
+    }
+    compileOut('standalone former home protects both conflicting identities', `let left = (x: ArchivedTypes.left): ${merged11}.left => x\nlet fresh = (x: ArchivedTypes.freshChoice): LeftTypes.freshChoice => x\n`)
 
     console.log('\n✅ cycle-forced module-move compatibility invariants hold')
 } finally {

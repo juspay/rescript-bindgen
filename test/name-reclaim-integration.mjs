@@ -290,7 +290,7 @@ try {
         '#232: the move reclaim is idempotent — a re-run neither re-fires nor churns')
 
     // Same move, but the type ALREADY has a former home whose compat re-export sorts before the real module
-    // (blend 0.0.39: `ContextSharedTypes.x = HighchartsSharedSharedTypes.x`). The alias has no shape, so it
+    // (blend 0.0.39: `ContextSharedTypes.x = HighchartsSharedSharedTypes.x`). The compatibility type equation delegates shape to its canonical definition, so it
     // must not be taken as the prior body: that refused the proof and minted `step2` (~650 names in blend).
     const AS = join(root, 'alias-shadow'); setup(AS)
     stepper(AS, STEP_V1); gen(AS)
@@ -301,11 +301,11 @@ try {
     }
     gen(AS)
     const aaRes = () => readFileSync(join(AS, 'out', 'AaTypes.res'), 'utf-8')
-    assert(/^type step = PkgTypes\.step$/m.test(aaRes()), 'alias-shadow: setup has a former home that sorts before the real one')
+    assert(/^type step = PkgTypes\.step = \{\.\.\.PkgTypes\.step\}$/m.test(aaRes()), 'alias-shadow: setup has a former home that sorts before the real one')
     stepper(AS, stepV2('id: string; title: string; status?: StepStatus'))
     gen(AS, ['--json-summary', join(AS, 'out', 'sum.json')])
     assert(/^type step = \{/m.test(pkgRes(AS)) && !/step2|stepStatus2/.test(pkgRes(AS)), 'alias-shadow: a moved type keeps its clean name when a former home aliases it')
-    assert(/^type step = PkgTypes\.step$/m.test(aaRes()) && /^type stepStatus = PkgTypes\.stepStatus/m.test(aaRes()), 'alias-shadow: the former-home paths still resolve after the move')
+    assert(/^type step = PkgTypes\.step = \{\.\.\.PkgTypes\.step\}$/m.test(aaRes()) && /^type stepStatus = PkgTypes\.stepStatus/m.test(aaRes()), 'alias-shadow: the former-home paths still resolve after the move')
     assert(JSON.parse(readFileSync(join(AS, 'out', 'sum.json'), 'utf-8')).nameReclaims.refused.length === 0, 'alias-shadow: no reclaim is refused')
     compileOut(AS, 'alias-shadow move')
 

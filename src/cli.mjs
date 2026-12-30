@@ -16,7 +16,7 @@
 // ============================================================================
 
 import { extractComponent, extractModule } from './extract.mjs'
-import { emit, emitFunction, emitClass, emitNamespace, emitGlobalEntries, report, planSharedModules, emitSharedModule, makeResolveRef } from './emit.mjs'
+import { emit, emitFunction, emitClass, emitNamespace, emitGlobalEntries, report, planSharedModules, emitSharedModule, makeResolveRef, label } from './emit.mjs'
 import { resolveInput } from './resolve.mjs'
 import { writeReport } from './report.mjs'
 import { findDanglingRefs } from './validate.mjs'
@@ -234,15 +234,29 @@ function scanPriorHomes(dirs, priorFiles) {
     const isTypesModule = (f) => /Types\.res$/.test(f)
     // Prefer the manifest's own file list (guaranteed ours); else every `*Types.res` in the dirs.
     const listed = (priorFiles || []).filter(isTypesModule)
-    const decl = /^(?:@unboxed\s+|@tag\([^)]*\)\s+)?(?:type(?:\s+rec)?|and|module)\s+([A-Za-z_][A-Za-z0-9_]*)/
+    const decl = /^(?:@unboxed\s+|@tag\("(?:[^"\\]|\\.)*"\)\s+)?(?:type(?:\s+rec)?|and|module)\s+([A-Za-z_][A-Za-z0-9_]*)/
     // Brace balance for block boundaries, IGNORING braces inside a `//` comment or string literal: a
     // truncated `// ⚪ loose — was `{…` preview (standard emit for a degraded record field) otherwise leaves
     // an unbalanced `{` that runs the block past its real end and swallows the next declaration (→ that leaf
     // is never indexed, so a #222 reclaim of it fails with "no prior on-disk body"). #222.
-    const codeOf = (s) => { let inStr = false; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '"' && s[i - 1] !== '\\') inStr = !inStr; else if (!inStr && c === '/' && s[i + 1] === '/') return s.slice(0, i) } return s }
-    const braceDelta = (s) => { const c = codeOf(s); return (c.match(/[{([]/g) || []).length - (c.match(/[})\]]/g) || []).length }
+    const braceDelta = (s) => {
+        let depth = 0, inStr = false
+        for (let i = 0; i < s.length; i++) {
+            const c = s[i]
+            if (inStr) {
+                if (c === '\\') i++
+                else if (c === '"') inStr = false
+                continue
+            }
+            if (c === '"') inStr = true
+            else if (c === '/' && s[i + 1] === '/') break
+            else if ('{(['.includes(c)) depth++
+            else if ('})]'.includes(c)) depth--
+        }
+        return depth
+    }
     // `type x = M.x`, `type x<'a> = M.x<'a>`, `module X = M.X`, and the #241 form `type x = M.x = | A | B`.
-    const isReexport = (body) => /^(?:type|module)\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*=\s*[A-Z]\w*\.[A-Za-z_]\w*/.test(body)
+    const isReexport = (body) => /^(?:@unboxed\s+|@tag\("(?:[^"\\]|\\.)*"\)\s+)?(?:type|module)\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*=\s*[A-Z]\w*\.[A-Za-z_]\w*/.test(body)
     const add = (dir, f) => {
         const abs = join(dir, f)
         if (seen.has(abs)) return
@@ -802,28 +816,63 @@ async function main() {
     // Re-export lines for one moved identity at a former home, targeting its new module. EVERY name
     // (canonical + every compatibility alias) is re-exported, case-aware and threading params, so all
     // historical `<FormerHome>.<name>` paths keep resolving — not just the current canonical. (#190 P1b)
-    // #241: a plain enum is re-exported WITH its constructors (`type x = New.x = | @as("sm") Sm | …`).
-    // An abstract alias keeps annotations resolving but drops `FormerHome.Ctor` and breaks consumer
-    // type equations ("Their kinds differ"). The manifest is always the canonical name — a compat
-    // name is itself an alias in the new home. `hostCtors` are the constructors a LIVE host already
-    // declares: an enum sharing one stays an alias there, so an unannotated `Host.Ctor` keeps its type.
-    const reexportLinesFor = ({ entry: e, newModule }, hostCtors) => {
-        const params = e.tparams && e.tparams.length ? `<${e.tparams.join(', ')}>` : ''
-        const names = [...new Set([e.name, ...(e.compatNames || [])])].filter(Boolean)
-        const members = e.kind === 'enum' ? (e.members || []) : []
-        const withCtors = members.length > 0 && members.every((m) => m.ctor) && !(hostCtors && members.some((m) => hostCtors.has(m.ctor)))
-        if (withCtors && hostCtors) for (const m of members) hostCtors.add(m.ctor)
-        const body = withCtors ? members.map((m) => `\n  | @as(${m.num ? m.as : JSON.stringify(m.as)}) ${m.ctor}`).join('') : ''
-        // An upper-case name is a module (opaque or a cross-kind module shim) -> module alias; a
-        // lower-case name is a type -> type alias threading the entry's params.
-        return names.map((nm) => /^[A-Z]/.test(nm) ? `module ${nm} = ${newModule}.${nm}`
-            : withCtors ? `type ${nm}${params} = ${newModule}.${e.name}${params} =${body}`
-                : `type ${nm}${params} = ${newModule}.${nm}${params}`)
-    }
-    const ctorsDeclaredIn = (entries) => {
-        const out = new Set()
-        for (const e of entries) for (const m of (e.kind === 'tagVariant' ? e.branches : e.members) || []) if (m.ctor) out.add(m.ctor)
-        return out
+    // #241: a concrete type equation preserves nominal identity AND the old module's constructors
+    // or record labels. ReScript's type spreads reuse the FINAL definition, including qualified refs,
+    // recursive payloads, optional fields and decorators, without re-rendering another module's IR.
+    // Keep the part-1 enum output unchanged; reserve its constructors before adding new variants.
+    const ctorNames = (e) => ((e.kind === 'tagVariant' ? e.branches : e.members) || []).map((m) => m.ctor).filter(Boolean)
+    const fieldNames = (e) => new Set((e.fields || []).map((f) => label(f.name).id))
+    const reexportLines = (reexports, entries = []) => {
+        const hostCtors = new Set(entries.flatMap(ctorNames))
+        const enumBodies = new Map()
+        for (const { entry: e } of reexports) {
+            if (e.kind !== 'enum') continue
+            const members = e.members || []
+            if (!members.length || !members.every((m) => m.ctor) || members.some((m) => hostCtors.has(m.ctor))) continue
+            for (const m of members) hostCtors.add(m.ctor)
+            enumBodies.set(e, members.map((m) => `\n  | @as(${m.num ? m.as : JSON.stringify(m.as)}) ${m.ctor}`).join(''))
+        }
+        const liveRecords = entries.filter((e) => e.kind === 'record')
+        const movedRecords = reexports.filter(({ entry }) => entry.kind === 'record').map(({ entry }) => entry)
+        const hostFields = new Set(liveRecords.flatMap((e) => [...fieldNames(e)]))
+        const unknownHostFields = liveRecords.some((e) => e.spread)
+        const counts = (sets) => {
+            const result = new Map()
+            for (const set of sets) for (const name of new Set(set)) result.set(name, (result.get(name) || 0) + 1)
+            return result
+        }
+        const movedFields = counts(movedRecords.filter((e) => !e.spread).map(fieldNames))
+        const movedVariants = counts(reexports.filter(({ entry }) => entry.kind === 'unboxed' || entry.kind === 'tagVariant').map(({ entry }) => ctorNames(entry)))
+        return reexports.flatMap(({ entry: e, newModule }) => {
+            const params = e.tparams && e.tparams.length ? `<${e.tparams.join(', ')}>` : ''
+            const names = [...new Set([e.name, ...(e.compatNames || [])])].filter(Boolean)
+            const target = `${newModule}.${e.name}${params}`
+            let equation = null, decorator = ''
+            if (enumBodies.has(e)) equation = enumBodies.get(e)
+            else if (e.kind === 'record') {
+                // The IR omits inherited labels of a spread (e.g. JsxDOM.domProps). Only expose a
+                // moved spread-record if it is the sole record here. Unknown live labels, or a
+                // label shared by two different moved records, must not silently select a winner.
+                const fields = fieldNames(e)
+                if (!unknownHostFields && (e.spread ? liveRecords.length === 0 && movedRecords.length === 1
+                    : [...fields].every((f) => !hostFields.has(f) && movedFields.get(f) === 1))) {
+                    equation = ` {...${target}}`
+                }
+            } else if (e.kind === 'unboxed' || e.kind === 'tagVariant') {
+                const ctors = ctorNames(e)
+                // ReScript 12 rejects type parameters in variant spreads. Keep generic variants
+                // as abstract aliases rather than emitting an uncompilable former home.
+                if (!params && ctors.length && ctors.every((c) => !hostCtors.has(c) && movedVariants.get(c) === 1)) {
+                    decorator = e.kind === 'unboxed' ? '@unboxed ' : `@tag(${JSON.stringify(e.tag)}) `
+                    equation = ` | ...${target}`
+                }
+            }
+            // Upper-case aliases remain module aliases. A refused concrete equation keeps the old
+            // type path, exactly as the enum fallback did, without shadowing a different identity.
+            return names.map((nm) => /^[A-Z]/.test(nm) ? `module ${nm} = ${newModule}.${nm}`
+                : equation !== null ? `${decorator}type ${nm}${params} = ${target} =${equation}`
+                    : `type ${nm}${params} = ${newModule}.${nm}${params}`)
+        })
     }
     // Post-SCC module dependency graph, so a compat re-export never closes a NEW cycle: appending
     // `type x = N.x` into module M adds an M->N edge, which is unsafe iff N already reaches M. The
@@ -880,8 +929,7 @@ async function main() {
             // moved identities' re-exports into that live file rather than a colliding standalone one —
             // but only those that don't create a cycle back into this now-live module.
             const reexports = safeReexports(mod, formerHomeReexports.get(mod) || [])
-            const hostCtors = reexports.length ? ctorsDeclaredIn(entries) : null
-            if (reexports.length) content += '\n// #190: compatibility re-exports for identities that moved here previously\n' + reexports.flatMap((rx) => reexportLinesFor(rx, hostCtors)).join('\n') + '\n'
+            if (reexports.length) content += '\n// #190: compatibility re-exports for identities that moved here previously\n' + reexportLines(reexports, entries).join('\n') + '\n'
             writeFileSync(p, content)
             written.add(relative(outDir, p))
         }
@@ -892,14 +940,8 @@ async function main() {
             const reexports = safeReexports(fm, allReexports)
             if (!reexports.length) continue
             const p = join(typesDir, `${fm}.res`)
-            // #241: two enums that shared this former home can relocate to DIFFERENT live modules and
-            // collide on a constructor name with different `@as` — #171 renames per-module, so it never
-            // co-analyzes them. Thread a per-file `hostCtors` (like the live-host path above) so the
-            // second colliding enum falls back to an abstract alias (a loud "constructor can't be found"),
-            // never a silent wrong-value shadow into this one compat file.
-            const hostCtors = new Set()
-            const body = reexports.flatMap((rx) => reexportLinesFor(rx, hostCtors)).join('\n')
-            writeFileSync(p, `// #190: compatibility re-exports — these identities moved to another module when a\n// dependency cycle merged this home. Old \`${fm}.<name>\` annotations keep resolving, and enum constructors with them (#241).\n${body}\n`)
+            const body = reexportLines(reexports).join('\n')
+            writeFileSync(p, `// #190: compatibility re-exports — these identities moved to another module when a\n// dependency cycle merged this home. Old \`${fm}.<name>\` annotations keep resolving; record labels and variant constructors are restored where safe (#241).\n${body}\n`)
             written.add(relative(outDir, p))
             compatFiles++
         }
